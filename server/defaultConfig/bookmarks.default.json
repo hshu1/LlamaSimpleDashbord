@@ -1,0 +1,82 @@
+[
+  {
+    "id": "bm-1",
+    "name": "Qwen3.8 9B (Q4_K_M)",
+    "repoId": "empero-ai/Qwen3.8-9B-GGUF",
+    "filename": "Qwen3.8-9B-Q4_K_M.gguf",
+    "sourceUrl": "hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf",
+    "description": "通义千问最新架构 9B 量化版，通用中英文能力极强",
+    "tags": [
+      "Qwen",
+      "9B",
+      "Q4_K_M",
+      "通用问答"
+    ],
+    "size": "5.38 GB",
+    "addedAt": "2026-08-18T10:00:00.000Z"
+  },
+  {
+    "id": "bm-2",
+    "name": "Qwen3.5 9B DeepSeek V4 Flash",
+    "repoId": "Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF",
+    "filename": "Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf",
+    "sourceUrl": "hf download hf://Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF/Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf",
+    "description": "结合 DeepSeek V4 蒸馏增强的超轻量 Flash 版本，推理速度极快",
+    "tags": [
+      "Qwen",
+      "DeepSeek",
+      "Flash",
+      "极速推理"
+    ],
+    "size": "5.24 GB",
+    "addedAt": "2026-08-18T10:05:00.000Z"
+  },
+  {
+    "id": "bm-3",
+    "name": "Qwen3.8 9B Heretic Uncensored",
+    "repoId": "saga404/Qwen3.8-9B-heretic-uncensored-Q5_0-GGUF",
+    "filename": "qwen3.8-9b-heretic-uncensored-q5_0.gguf",
+    "sourceUrl": "hf download hf://saga404/Qwen3.8-9B-heretic-uncensored-Q5_0-GGUF/qwen3.8-9b-heretic-uncensored-q5_0.gguf",
+    "description": "高精度 Q5_0 解除对齐限制版本，适合自由创作与无审查对话",
+    "tags": [
+      "Qwen",
+      "Uncensored",
+      "Q5_0",
+      "自由创作"
+    ],
+    "size": "5.87 GB",
+    "addedAt": "2026-08-18T10:10:00.000Z"
+  },
+  {
+    "id": "bm-4",
+    "name": "Qwen2.5-Coder 7B Instruct (Q4_K_M)",
+    "repoId": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+    "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+    "sourceUrl": "hf download hf://Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+    "description": "顶级代码大模型，针对代码重构、生成与 Debug 深度优化",
+    "tags": [
+      "Coder",
+      "代码生成",
+      "7B",
+      "Q4_K_M"
+    ],
+    "size": "4.36 GB",
+    "addedAt": "2026-08-18T10:15:00.000Z"
+  },
+  {
+    "id": "bm-5",
+    "name": "Qwen2.5-Coder 7B Instruct (Q5_K_M)",
+    "repoId": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+    "filename": "qwen2.5-coder-7b-instruct-q5_k_m.gguf",
+    "sourceUrl": "hf download hf://Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/qwen2.5-coder-7b-instruct-q5_k_m.gguf",
+    "description": "更高精度的代码模型版本，注意力感知更敏锐",
+    "tags": [
+      "Coder",
+      "高精度",
+      "7B",
+      "Q5_K_M"
+    ],
+    "size": "5.07 GB",
+    "addedAt": "2026-08-18T10:20:00.000Z"
+  }
+]

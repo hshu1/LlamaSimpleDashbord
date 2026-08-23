@@ -1,0 +1,387 @@
+/* ==========================================================================
+   Llama WebUI 工业化极简设计系统 (Industrial Flat Design)
+   ========================================================================== */
+
+:root {
+  /* --- 工业核心单色定义 (Industrial Colors) --- */
+  --c-canvas-dark: #121212;
+  --c-surface-dark: #1E1E1E;
+  --c-border-slate: #333333;
+  --c-canvas-light: #FFFFFF;
+  --c-surface-light: #F6F8FA;
+  --c-muted-slate: #888888;
+  --c-llama-sky: #0969DA; /* 标准操作蓝 */
+  --c-emerald: #1F883D;   /* 沉稳绿 */
+  --c-amber: #9A6700;     /* 警告黄 */
+  --c-rose: #CF222E;      /* 危险红 */
+
+  /* --- 默认暗色主题映射 (Dark Theme Defaults) --- */
+  --bg-main: var(--c-canvas-dark);
+  --bg-card: var(--c-surface-dark);
+  --bg-card-hover: #262626;
+  --bg-card-solid: var(--c-surface-dark);
+  --bg-input: #1A1A1A;
+  --bg-subtle: #222222;
+  --header-bg: var(--c-surface-dark);
+  --terminal-bg: #0D0D0D;
+  --code-bg: #0D0D0D;
+
+  --border-color: #333333;
+  --border-subtle: #2A2A2A;
+  --border-highlight: #4D4D4D;
+
+  --text-main: #E1E4E8;
+  --text-muted: #8B949E;
+  --text-dim: #6E7681;
+
+  --primary: var(--c-llama-sky);
+  --primary-hover: #0353A4;
+
+  --accent-emerald: var(--c-emerald);
+  --accent-amber: var(--c-amber);
+  --accent-rose: var(--c-rose);
+  --accent-cyan: var(--c-llama-sky);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  --font-main: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+
+  /* 移除发光与模糊 */
+  --shadow-panel: none;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #444444;
+  --scrollbar-thumb-hover: #666666;
+}
+
+/* ==========================================================================
+   亮色主题映射 (Light Theme Tokens)
+   ========================================================================== */
+[data-theme="light"] {
+  --bg-main: var(--c-surface-light);
+  --bg-card: #FFFFFF;
+  --bg-card-hover: #F1F3F5;
+  --bg-card-solid: #FFFFFF;
+  --bg-input: #FFFFFF;
+  --bg-subtle: #F6F8FA;
+  --header-bg: #FFFFFF;
+  --terminal-bg: #F3F4F6;
+  --code-bg: #F3F4F6;
+
+  --border-color: #D0D7DE;
+  --border-subtle: #E1E4E8;
+  --border-highlight: #BFC4C9;
+
+  --text-main: #24292F;
+  --text-muted: #57606A;
+  --text-dim: #8C959F;
+
+  --primary: var(--c-llama-sky);
+  --primary-hover: #0353A4;
+
+  --shadow-panel: none;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #CCCCCC;
+  --scrollbar-thumb-hover: #999999;
+}
+
+/* ==========================================================================
+   全局基础重置与排版
+   ========================================================================== */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-main);
+  background-color: var(--bg-main);
+  color: var(--text-main);
+  min-height: 100vh;
+  overflow-x: hidden;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  /* 移除所有渐变环境光效果 */
+}
+
+/* 滚动条美化 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* 面板通用样式（移除毛玻璃，使用实心背景与 1px 细线边框） */
+.glass-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: none; /* 移除外发光/投影 */
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.glass-panel-hover:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-highlight);
+  /* 移除 translateY 的位移交互 */
+}
+
+/* 按钮基础类 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.btn:active {
+  background-image: linear-gradient(rgba(0,0,0,0.1), rgba(0,0,0,0.1));
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 按钮样式：纯色扁平化 */
+.btn-primary {
+  background: var(--primary);
+  color: #FFFFFF;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.btn-success {
+  background: var(--c-emerald);
+  color: #FFFFFF;
+}
+.btn-success:hover:not(:disabled) {
+  background: #1A7032; /* 更深的绿 */
+}
+
+.btn-danger {
+  background: var(--c-rose);
+  color: #FFFFFF;
+}
+.btn-danger:hover:not(:disabled) {
+  background: #A41B24; /* 更深的红 */
+}
+
+.btn-secondary {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-highlight);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text-muted);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-main);
+}
+
+/* 标签 Badge（无底色，实线描边） */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  border: 1px solid;
+}
+
+.badge-primary {
+  background: transparent;
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.badge-emerald, .badge-green {
+  background: transparent;
+  color: var(--c-emerald);
+  border-color: var(--c-emerald);
+}
+
+.badge-amber {
+  background: transparent;
+  color: var(--c-amber);
+  border-color: var(--c-amber);
+}
+
+.badge-purple {
+  background: transparent;
+  color: #8250DF;
+  border-color: #8250DF;
+}
+
+.badge-rose, .badge-red {
+  background: transparent;
+  color: var(--c-rose);
+  border-color: var(--c-rose);
+}
+
+.badge-neutral {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border-color: var(--border-color);
+}
+
+/* 表单输入控件 */
+.input-text, .input-select {
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.input-text:focus, .input-select:focus {
+  border-color: var(--primary);
+}
+
+.input-select {
+  cursor: pointer;
+}
+
+.input-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+
+/* 滑块 Range Slider 极简美化 */
+.range-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-color);
+  outline: none;
+}
+.range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--primary);
+  cursor: pointer;
+  transition: background-color 0.1s ease;
+}
+.range-slider::-webkit-slider-thumb:hover {
+  background: var(--primary-hover);
+}
+
+/* 移除状态灯的呼吸动画，保留静态纯色 */
+.status-dot-green {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-emerald);
+}
+.status-dot-amber {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-amber);
+}
+.status-dot-red {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-rose);
+}
+.status-dot-gray {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-muted-slate);
+}
+
+/* 布局网格 */
+.app-container {
+  width: 100%;
+}
+
+/* 核心三列看板布局 (Three-Column Kanban Grid) */
+.three-column-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(460px, 1.85fr) minmax(320px, 1.25fr);
+  gap: 16px;
+  align-items: stretch;
+  height: 640px; /* 统一各列最高限制高度 */
+}
+
+@media (max-width: 1360px) {
+  .three-column-grid {
+    grid-template-columns: minmax(240px, 1fr) minmax(400px, 1.6fr) minmax(300px, 1.2fr);
+    gap: 14px;
+    height: 640px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .three-column-grid {
+    grid-template-columns: 1fr;
+    height: auto;
+    gap: 20px;
+  }
+}
+
+/* 渐变标题降级为纯色主色 */
+.gradient-text {
+  color: var(--primary);
+}
+
+/* Toast 顶部居中弹出动画 */
+@keyframes toastSlideDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+

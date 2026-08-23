@@ -1,0 +1,750 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  Settings, 
+  Save, 
+  CheckCircle2, 
+  AlertCircle, 
+  FolderOpen, 
+  Terminal, 
+  Code, 
+  Copy, 
+  ExternalLink, 
+  ShieldCheck, 
+  Globe,
+  Sparkles,
+  RefreshCw,
+  FolderSearch,
+  FileCode,
+  HardDrive,
+  Database,
+  RotateCcw,
+  Palette,
+  Sun,
+  Moon,
+  Monitor,
+  Check,
+  X
+} from 'lucide-react';
+import { api } from '../api/client.js';
+import FileBrowserModal from './FileBrowserModal.jsx';
+
+export default function SettingsModal({
+  isOpen,
+  onClose,
+  config,
+  configMeta = {},
+  theme = 'system',
+  onThemeChange,
+  onSaveConfig,
+  onResetConfig,
+  onOpenFolder,
+  addToast
+}) {
+  const [activeTab, setActiveTab] = useState('core'); // 'core' | 'api'
+  const [formData, setFormData] = useState({
+    theme: 'system',
+    executablePath: '',
+    modelsPath: '',
+    defaultHost: '127.0.0.1',
+    defaultPort: 8080,
+    hfMirror: 'https://hf-mirror.com',
+    hfToken: ''
+  });
+
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const [activeCodeTab, setActiveCodeTab] = useState('python');
+
+  // 文件/目录树浏览弹窗状态
+  const [browserModal, setBrowserModal] = useState({
+    isOpen: false,
+    mode: 'folder',
+    title: '',
+    initialPath: '',
+    filterExt: '',
+    targetField: ''
+  });
+
+  useEffect(() => {
+    if (config) {
+      setFormData({
+        theme: config.theme || theme || 'system',
+        executablePath: config.executablePath || '',
+        modelsPath: config.modelsPath || '',
+        defaultHost: config.defaultHost || '127.0.0.1',
+        defaultPort: config.defaultPort || 8080,
+        hfMirror: config.hfMirror || 'https://hf-mirror.com',
+        hfToken: config.hfToken || ''
+      });
+    }
+  }, [config, theme]);
+
+  const handleResetDefaults = async () => {
+    if (!window.confirm('确定要清空 SQLite 个人参数并恢复为出厂默认初始化配置 (JSON) 吗？主题也将重置为系统默认。')) {
+      return;
+    }
+    setResetting(true);
+    try {
+      if (onResetConfig) {
+        await onResetConfig();
+        onThemeChange?.('system');
+      }
+    } catch (e) {
+      addToast?.({ type: 'error', title: '重置失败', message: e.message });
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  // 选择 llama-server.exe 文件
+  const handleSelectExecutable = async () => {
+    try {
+      const res = await api.selectFile({
+        title: '选择 llama-server.exe 可执行文件',
+        filter: '可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*',
+        initialPath: formData.executablePath || ''
+      });
+      if (res.success && res.path) {
+        setFormData(prev => ({ ...prev, executablePath: res.path }));
+        addToast?.({ type: 'success', title: '已选择文件', message: res.path });
+      } else if (res.error) {
+        setBrowserModal({
+          isOpen: true,
+          mode: 'file',
+          title: '浏览选择 llama-server.exe 文件',
+          initialPath: formData.executablePath || '',
+          filterExt: '.exe',
+          targetField: 'executablePath'
+        });
+      }
+    } catch (e) {
+      setBrowserModal({
+        isOpen: true,
+        mode: 'file',
+        title: '浏览选择 llama-server.exe 文件',
+        initialPath: formData.executablePath || '',
+        filterExt: '.exe',
+        targetField: 'executablePath'
+      });
+    }
+  };
+
+  // 选择 models 模型存储目录
+  const handleSelectModelsFolder = async () => {
+    try {
+      const res = await api.selectFolder({
+        title: '选择本地 GGUF 模型存储目录',
+        initialPath: formData.modelsPath || ''
+      });
+      if (res.success && res.path) {
+        setFormData(prev => ({ ...prev, modelsPath: res.path }));
+        addToast?.({ type: 'success', title: '已选择模型目录', message: res.path });
+      } else if (res.error) {
+        setBrowserModal({
+          isOpen: true,
+          mode: 'folder',
+          title: '浏览选择本地 GGUF 模型存储目录',
+          initialPath: formData.modelsPath || '',
+          filterExt: '',
+          targetField: 'modelsPath'
+        });
+      }
+    } catch (e) {
+      setBrowserModal({
+        isOpen: true,
+        mode: 'folder',
+        title: '浏览选择本地 GGUF 模型存储目录',
+        initialPath: formData.modelsPath || '',
+        filterExt: '',
+        targetField: 'modelsPath'
+      });
+    }
+  };
+
+  const handleAutoDetect = async () => {
+    setDetecting(true);
+    try {
+      let res;
+      try {
+        res = await api.detectPaths();
+      } catch (e1) {
+        const configRes = await api.getConfig();
+        if (configRes.success && configRes.detected) {
+          res = configRes;
+        } else if (configRes.success && configRes.config) {
+          res = {
+            success: true,
+            detected: {
+              executablePath: configRes.config.executablePath,
+              modelsPath: configRes.config.modelsPath
+            },
+            validation: configRes.validation
+          };
+        } else {
+          throw e1;
+        }
+      }
+
+      if (res && res.success && res.detected) {
+        const { executablePath, modelsPath } = res.detected;
+        const { exeExists, modelsDirExists } = res.validation || {};
+
+        setFormData(prev => ({
+          ...prev,
+          executablePath: executablePath || prev.executablePath,
+          modelsPath: modelsPath || prev.modelsPath
+        }));
+
+        if (exeExists && modelsDirExists) {
+          addToast?.({
+            type: 'success',
+            title: '自动扫描成功',
+            message: '已成功自动识别到 llama-server 及本地模型库路径！'
+          });
+        } else if (exeExists) {
+          addToast?.({
+            type: 'info',
+            title: '扫描完成',
+            message: `已找到 llama-server (${executablePath})，未找到 models 目录`
+          });
+        } else if (modelsDirExists) {
+          addToast?.({
+            type: 'info',
+            title: '扫描完成',
+            message: `已找到模型库目录 (${modelsPath})，未找到 llama-server`
+          });
+        } else {
+          addToast?.({
+            type: 'warning',
+            title: '已生成推导路径',
+            message: '未能自动发现已存在的文件，已填入默认相对推导路径，请确认。'
+          });
+        }
+      }
+    } catch (err) {
+      addToast?.({ type: 'error', title: '扫描失败', message: err.message });
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSaveConfig(formData);
+      addToast?.({ type: 'success', title: '保存成功', message: '系统设置与核心参数已成功持久化到 SQLite' });
+    } catch (err) {
+      addToast?.({ type: 'error', title: '保存失败', message: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const copyCode = (text) => {
+    navigator.clipboard.writeText(text);
+    addToast?.({ type: 'success', title: '已复制', message: '代码示例已复制到剪贴板' });
+  };
+
+  const currentEndpoint = `http://${formData.defaultHost || '127.0.0.1'}:${formData.defaultPort || 8080}`;
+
+  const pythonSnippet = `from openai import OpenAI
+
+# 连接本地已启动的 Llama.cpp 服务
+client = OpenAI(
+    base_url="${currentEndpoint}/v1",
+    api_key="no-key-required"  # 本地服务默认无需 Key
+)
+
+response = client.chat.completions.create(
+    model="default",
+    messages=[
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "你好！请写一段快速排序的 Python 实现。"}
+    ],
+    temperature=0.7,
+    stream=True
+)
+
+for chunk in response:
+    content = chunk.choices[0].delta.content or ""
+    print(content, end="", flush=True)
+`;
+
+  const curlSnippet = `curl ${currentEndpoint}/v1/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "messages": [{"role": "user", "content": "你好，请做个自我介绍"}],
+    "temperature": 0.7
+  }'`;
+
+  if (!isOpen) return null;
+
+  return (
+    <div style={{
+      position: 'fixed',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: 'rgba(0,0,0,0.65)',
+      backdropFilter: 'blur(8px)',
+      zIndex: 1000,
+      display: 'flex',
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: '20px'
+    }}>
+      {/* 严格固定尺寸的设置面板外框 */}
+      <div className="glass-panel" style={{
+        width: '880px',
+        maxWidth: '95vw',
+        height: '590px',
+        maxHeight: '90vh',
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        boxShadow: '0 20px 50px rgba(0,0,0,0.4)',
+        border: '1px solid var(--border-color)',
+        background: 'var(--bg-card)'
+      }}>
+        {/* 顶部标题栏 */}
+        <div style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          padding: '14px 20px',
+          borderBottom: '1px solid var(--border-color)',
+          background: 'var(--bg-card)'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Settings size={18} style={{ color: 'var(--c-llama-sky)' }} />
+            <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>
+              系统设置
+            </h2>
+          </div>
+          <button 
+            onClick={onClose} 
+            className="btn btn-ghost" 
+            style={{ padding: '4px 8px', fontSize: '16px', lineHeight: 1 }}
+            title="关闭窗口"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* 主体分栏：左侧导航 + 右侧内容面板 */}
+        <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+          {/* 左侧侧边栏 */}
+          <div style={{
+            width: '210px',
+            minWidth: '210px',
+            background: 'var(--bg-subtle)',
+            borderRight: '1px solid var(--border-color)',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            padding: '12px'
+          }}>
+            {/* Tab 导航项 */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <button
+                type="button"
+                onClick={() => setActiveTab('core')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  padding: '10px 12px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                  fontWeight: activeTab === 'core' ? 600 : 500,
+                  background: activeTab === 'core' ? 'var(--primary)' : 'transparent',
+                  color: activeTab === 'core' ? '#FFFFFF' : 'var(--text-muted)',
+                  textAlign: 'left',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <FolderOpen size={16} />
+                <span>核心与路径配置</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('api')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  padding: '10px 12px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                  fontWeight: activeTab === 'api' ? 600 : 500,
+                  background: activeTab === 'api' ? 'var(--primary)' : 'transparent',
+                  color: activeTab === 'api' ? '#FFFFFF' : 'var(--text-muted)',
+                  textAlign: 'left',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <Globe size={16} />
+                <span>API 接口与接入</span>
+              </button>
+            </div>
+
+            {/* 侧边栏底部状态指示 */}
+            <div style={{
+              padding: '10px 12px',
+              background: 'var(--bg-card)',
+              borderRadius: '6px',
+              border: '1px solid var(--border-color)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px'
+            }}>
+              <div style={{ fontSize: '11px', color: 'var(--text-dim)', fontWeight: 600 }}>配置存储模式</div>
+              <span 
+                className={`badge ${configMeta.isCustomized ? 'badge-amber' : 'badge-emerald'}`} 
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '3px 8px', fontSize: '11px', width: 'fit-content' }}
+                title={configMeta.isCustomized ? '已启用 SQLite 个人易变参数覆盖' : '使用出厂 JSON 初始化参数'}
+              >
+                <Database size={12} />
+                {configMeta.isCustomized ? 'SQLite 个人参数' : 'JSON 出厂默认'}
+              </span>
+            </div>
+          </div>
+
+          {/* 右侧主工作区 */}
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--bg-card)' }}>
+            {activeTab === 'core' && (
+              <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
+                {/* 可滚动表单区域 */}
+                <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
+                    <div>
+                      <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>系统核心路径与网络参数</h3>
+                      <p style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>
+                        配置 llama-server 执行引擎、本地 GGUF 模型存储库及服务监听端口
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAutoDetect}
+                      disabled={detecting}
+                      className="btn btn-secondary"
+                      style={{
+                        padding: '5px 12px',
+                        fontSize: '12px',
+                        color: 'var(--c-llama-sky)',
+                        borderColor: 'rgba(14, 165, 233, 0.4)',
+                        background: 'rgba(14, 165, 233, 0.08)'
+                      }}
+                    >
+                      <Sparkles size={14} />
+                      {detecting ? '正在扫描...' : '自动扫描路径'}
+                    </button>
+                  </div>
+
+                  {/* llama-server.exe 路径 */}
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
+                      <label className="input-label" style={{ margin: 0 }}>
+                        llama-server.exe 可执行文件完整路径:
+                      </label>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          onClick={handleSelectExecutable}
+                          className="btn btn-primary"
+                          style={{ fontSize: '11.5px', padding: '2px 8px' }}
+                        >
+                          <FolderOpen size={12} />
+                          选择文件
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBrowserModal({
+                              isOpen: true,
+                              mode: 'file',
+                              title: '浏览选择 llama-server.exe 文件',
+                              initialPath: formData.executablePath || '',
+                              filterExt: '.exe',
+                              targetField: 'executablePath'
+                            });
+                          }}
+                          className="btn btn-secondary"
+                          style={{ fontSize: '11.5px', padding: '2px 8px' }}
+                          title="可视化树形浏览"
+                        >
+                          <FolderSearch size={12} />
+                          树形浏览
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={formData.executablePath}
+                      onChange={(e) => setFormData({ ...formData, executablePath: e.target.value })}
+                      className="input-text"
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}
+                      placeholder="例如: D:\99_lamma\lamma\llama-b9994-bin-win-cuda-13.3-x64\llama-server.exe"
+                    />
+                  </div>
+
+                  {/* 模型存放目录 */}
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
+                      <label className="input-label" style={{ margin: 0 }}>
+                        本地 GGUF 模型存储目录 (扫描与下载存放路径):
+                      </label>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          onClick={handleSelectModelsFolder}
+                          className="btn btn-primary"
+                          style={{ fontSize: '11.5px', padding: '2px 8px' }}
+                        >
+                          <FolderOpen size={12} />
+                          选择文件夹
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBrowserModal({
+                              isOpen: true,
+                              mode: 'folder',
+                              title: '浏览选择模型存储目录',
+                              initialPath: formData.modelsPath || '',
+                              filterExt: '',
+                              targetField: 'modelsPath'
+                            });
+                          }}
+                          className="btn btn-secondary"
+                          style={{ fontSize: '11.5px', padding: '2px 8px' }}
+                          title="可视化树形浏览"
+                        >
+                          <FolderSearch size={12} />
+                          树形浏览
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={formData.modelsPath}
+                      onChange={(e) => setFormData({ ...formData, modelsPath: e.target.value })}
+                      className="input-text"
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}
+                      placeholder="例如: D:\99_lamma\models"
+                    />
+                  </div>
+
+                  {/* 监听 Host 与 Port */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                    <div>
+                      <label className="input-label">默认服务监听 Host:</label>
+                      <select
+                        value={formData.defaultHost}
+                        onChange={(e) => setFormData({ ...formData, defaultHost: e.target.value })}
+                        className="input-select"
+                        style={{ fontSize: '12.5px', padding: '7px 10px' }}
+                      >
+                        <option value="127.0.0.1">127.0.0.1 (仅允许本机访问，安全)</option>
+                        <option value="0.0.0.0">0.0.0.0 (允许局域网其他设备访问)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="input-label">默认服务监听端口 (Port):</label>
+                      <input
+                        type="number"
+                        value={formData.defaultPort}
+                        onChange={(e) => setFormData({ ...formData, defaultPort: parseInt(e.target.value, 10) || 8080 })}
+                        className="input-text"
+                        style={{ fontSize: '12.5px', padding: '7px 10px' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 底部固定操作栏 */}
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '12px 24px',
+                  borderTop: '1px solid var(--border-color)',
+                  background: 'var(--bg-subtle)'
+                }}>
+                  <button
+                    type="button"
+                    onClick={handleResetDefaults}
+                    disabled={resetting || saving}
+                    className="btn btn-ghost"
+                    style={{
+                      color: 'var(--c-rose)',
+                      borderColor: 'rgba(239, 68, 68, 0.3)',
+                      background: 'rgba(239, 68, 68, 0.06)',
+                      fontSize: '12px',
+                      padding: '6px 14px'
+                    }}
+                    title="清空 SQLite 中的个人参数，回退至出厂 JSON 初始化模板"
+                  >
+                    <RotateCcw size={14} />
+                    {resetting ? '正在恢复...' : '恢复出厂配置 (JSON)'}
+                  </button>
+
+                  <button 
+                    type="submit" 
+                    disabled={saving || resetting} 
+                    className="btn btn-primary" 
+                    style={{ padding: '7px 20px', fontSize: '13px' }}
+                  >
+                    <Save size={15} />
+                    {saving ? '正在保存...' : '保存个人配置 (SQLite)'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {activeTab === 'api' && (
+              <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>OpenAI 兼容 API 接入指南</h3>
+                  <p style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px', lineHeight: '1.4' }}>
+                    Llama.cpp 原生提供标准 OpenAI 协议接口，可直接接入主流桌面客户端与开发脚本。
+                  </p>
+                </div>
+
+                {/* 快速端点卡片 */}
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '10px 14px',
+                  background: 'var(--bg-input)',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span className="badge badge-emerald">Base URL</span>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--text-main)' }}>
+                      {currentEndpoint}/v1
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyCode(`${currentEndpoint}/v1`)}
+                    className="btn btn-ghost"
+                    style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                  >
+                    <Copy size={13} />
+                    复制
+                  </button>
+                </div>
+
+                {/* 常用客户端配置卡片 */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--bg-input)', border: '1px solid var(--border-color)' }}>
+                    <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--c-llama-sky)', marginBottom: '4px' }}>
+                      Cherry Studio / Chatbox
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: '1.5' }}>
+                      <div>• 提供商: <strong>OpenAI 兼容 / 自定义</strong></div>
+                      <div>• API URL: <strong style={{ color: 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>{currentEndpoint}/v1</strong></div>
+                      <div>• API Key: <strong>任意填写 (如 123)</strong></div>
+                    </div>
+                  </div>
+
+                  <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--bg-input)', border: '1px solid var(--border-color)' }}>
+                    <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--c-emerald)', marginBottom: '4px' }}>
+                      NextChat (ChatGPT-Next-Web)
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: '1.5' }}>
+                      <div>• 接口地址: <strong style={{ color: 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>{currentEndpoint}</strong></div>
+                      <div>• 模型名称: <strong>输入当前运行的模型名称</strong></div>
+                      <div>• API Key: <strong>空或任意值</strong></div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 代码示例 */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setActiveCodeTab('python')}
+                        className={`btn ${activeCodeTab === 'python' ? 'btn-primary' : 'btn-ghost'}`}
+                        style={{ padding: '3px 10px', fontSize: '11.5px' }}
+                      >
+                        Python (OpenAI SDK)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveCodeTab('curl')}
+                        className={`btn ${activeCodeTab === 'curl' ? 'btn-primary' : 'btn-ghost'}`}
+                        style={{ padding: '3px 10px', fontSize: '11.5px' }}
+                      >
+                        cURL 命令行
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => copyCode(activeCodeTab === 'python' ? pythonSnippet : curlSnippet)}
+                      className="btn btn-ghost"
+                      style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                    >
+                      <Copy size={13} />
+                      复制代码
+                    </button>
+                  </div>
+
+                  <pre style={{
+                    background: 'var(--terminal-bg)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '8px',
+                    padding: '12px',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '12px',
+                    color: '#e2e8f0',
+                    overflowX: 'auto',
+                    lineHeight: '1.45',
+                    maxHeight: '170px',
+                    margin: 0
+                  }}>
+                    <code>{activeCodeTab === 'python' ? pythonSnippet : curlSnippet}</code>
+                  </pre>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 可视化文件/文件夹树形浏览模态框 */}
+        <FileBrowserModal
+          isOpen={browserModal.isOpen}
+          onClose={() => setBrowserModal(prev => ({ ...prev, isOpen: false }))}
+          mode={browserModal.mode}
+          title={browserModal.title}
+          initialPath={browserModal.initialPath}
+          filterExt={browserModal.filterExt}
+          onSelect={(selectedPath) => {
+            if (browserModal.targetField) {
+              setFormData(prev => ({ ...prev, [browserModal.targetField]: selectedPath }));
+              addToast?.({ type: 'success', title: '已选择路径', message: selectedPath });
+            }
+          }}
+          addToast={addToast}
+        />
+      </div>
+    </div>
+  );
+}
