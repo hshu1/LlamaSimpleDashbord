@@ -296,7 +296,11 @@ export default function HomeView({
 
   // 根据 范围分类 / CTX / 显存范围 进行三重过滤
   const filteredPresets = useMemo(() => {
+    const hideOfficial = config?.hideOfficialPresets === true;
     return presetList.filter((preset) => {
+      // 0. 屏蔽官方预设：开启后隐藏所有非自定义方案
+      if (hideOfficial && !preset.isCustom) return false;
+
       // 1. 归属分类筛选
       if (scopeFilter === 'model') {
         if (!preset.modelFilename || (selectedModel && preset.modelFilename.toLowerCase() !== selectedModel.toLowerCase())) {
@@ -333,7 +337,7 @@ export default function HomeView({
 
       return true;
     });
-  }, [presetList, scopeFilter, ctxFilter, vramFilter, currentModelObj, selectedModel]);
+  }, [presetList, scopeFilter, ctxFilter, vramFilter, currentModelObj, selectedModel, config?.hideOfficialPresets]);
 
   // 当前参数下满上下文显存占用估算
   const currentParamsVram = useMemo(() => {
@@ -1492,7 +1496,11 @@ export default function HomeView({
                 border: '1px dashed var(--border-color)',
                 fontSize: '12px'
               }}>
-                <p style={{ margin: 0 }}>未找到匹配的官方系统预设方案</p>
+                <p style={{ margin: 0 }}>
+                  {config?.hideOfficialPresets
+                    ? '已在系统设置中屏蔽官方预设方案，如需恢复请前往「设置」关闭屏蔽'
+                    : '未找到匹配的官方系统预设方案'}
+                </p>
               </div>
             )}
           </div>

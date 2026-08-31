@@ -37,6 +37,7 @@
   ],
   "hfToken": "",
   "activeModel": "",
+  "hideOfficialPresets": false,
   "launchParams": {
     "nGpuLayers": 99,
     "ctxSize": 8000,

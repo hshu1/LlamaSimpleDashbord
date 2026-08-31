@@ -349,14 +349,14 @@ body {
   grid-template-columns: minmax(260px, 1fr) minmax(460px, 1.85fr) minmax(320px, 1.25fr);
   gap: 16px;
   align-items: stretch;
-  height: 640px; /* 统一各列最高限制高度 */
+  height: 690px; /* 统一各列最高限制高度 */
 }
 
 @media (max-width: 1360px) {
   .three-column-grid {
     grid-template-columns: minmax(240px, 1fr) minmax(400px, 1.6fr) minmax(300px, 1.2fr);
     gap: 14px;
-    height: 640px;
+    height: 690px;
   }
 }
 

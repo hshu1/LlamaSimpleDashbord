@@ -143,6 +143,7 @@ export function getInitialConfig() {
     ],
     hfToken: rawConfig.hfToken || "",
     activeModel: rawConfig.activeModel || "",
+    hideOfficialPresets: rawConfig.hideOfficialPresets === true,
     launchParams: rawConfig.launchParams || {
       nGpuLayers: 99,
       ctxSize: 8000,
@@ -166,8 +167,14 @@ export function getEffectivePresets(modelFilename = null) {
   const initial = getInitialConfig();
   const rawSystemPresets = Array.isArray(initial.presets) ? initial.presets : [];
 
-  // 格式化系统预设（只读，默认全局，基础优先级 30.0）
-  const systemPresets = rawSystemPresets.map(p => ({
+  // 是否屏蔽官方预设方案（优先使用 SQLite 个人参数，其次 JSON 出厂默认）
+  const hideOfficialSetting = getUserSetting('hideOfficialPresets');
+  const hideOfficial = hideOfficialSetting !== undefined
+    ? hideOfficialSetting === true
+    : initial.hideOfficialPresets === true;
+
+  // 格式化系统预设（只读，默认全局，基础优先级 30.0）；屏蔽时直接跳过
+  const systemPresets = hideOfficial ? [] : rawSystemPresets.map(p => ({
     id: p.id,
     name: p.name || p.id,
     desc: p.desc || '',
@@ -240,7 +247,8 @@ export function getEffectiveConfig(modelFilename = null) {
     'hfMirror',
     'customMirrors',
     'hfToken',
-    'activeModel'
+    'activeModel',
+    'hideOfficialPresets'
   ];
 
   for (const key of checkKeys) {
@@ -310,6 +318,10 @@ export function saveUserConfig(updates = {}) {
   if (updates.defaultPort !== undefined) {
     const port = parseInt(updates.defaultPort, 10);
     setUserSetting('defaultPort', isNaN(port) ? 8080 : port);
+  }
+
+  if (updates.hideOfficialPresets !== undefined) {
+    setUserSetting('hideOfficialPresets', updates.hideOfficialPresets === true);
   }
 
   if (updates.launchParams && typeof updates.launchParams === 'object') {

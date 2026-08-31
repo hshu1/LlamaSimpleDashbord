@@ -48,7 +48,8 @@ export default function SettingsModal({
     defaultHost: '127.0.0.1',
     defaultPort: 8080,
     hfMirror: 'https://hf-mirror.com',
-    hfToken: ''
+    hfToken: '',
+    hideOfficialPresets: false
   });
 
   const [saving, setSaving] = useState(false);
@@ -75,7 +76,8 @@ export default function SettingsModal({
         defaultHost: config.defaultHost || '127.0.0.1',
         defaultPort: config.defaultPort || 8080,
         hfMirror: config.hfMirror || 'https://hf-mirror.com',
-        hfToken: config.hfToken || ''
+        hfToken: config.hfToken || '',
+        hideOfficialPresets: config.hideOfficialPresets === true
       });
     }
   }, [config, theme]);
@@ -570,6 +572,37 @@ for chunk in response:
                         style={{ fontSize: '12.5px', padding: '7px 10px' }}
                       />
                     </div>
+                  </div>
+
+                  {/* 屏蔽官方预设方案开关 */}
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    background: 'var(--bg-subtle)',
+                    border: `1px solid ${formData.hideOfficialPresets ? 'rgba(14, 165, 233, 0.4)' : 'var(--border-color)'}`
+                  }}>
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: '12.5px', color: 'var(--text-main)' }}>
+                        屏蔽官方预设方案
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '2px', lineHeight: '1.4' }}>
+                        开启后，启动参数中的"官方"预设方案将不再显示，仅保留你自定义的预设方案
+                      </div>
+                    </div>
+                    <label style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', cursor: 'pointer', flexShrink: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={formData.hideOfficialPresets}
+                        onChange={(e) => setFormData({ ...formData, hideOfficialPresets: e.target.checked })}
+                        style={{ width: '16px', height: '16px', accentColor: 'var(--primary)', cursor: 'pointer' }}
+                      />
+                      <span style={{ marginLeft: '6px', fontSize: '12px', color: formData.hideOfficialPresets ? 'var(--primary)' : 'var(--text-muted)', fontWeight: 600 }}>
+                        {formData.hideOfficialPresets ? '已开启' : '已关闭'}
+                      </span>
+                    </label>
                   </div>
                 </div>
 
