@@ -434,8 +434,7 @@ export default function DownloadModal({
     return true;
   });
 
-  if (!isOpen) return null;
-
+  // 关闭时仅隐藏不卸载，保留已填写的链接、镜像源、Token 等表单状态
   return (
     <div style={{
       position: 'fixed',
@@ -446,7 +445,7 @@ export default function DownloadModal({
       backgroundColor: 'rgba(0,0,0,0.65)',
       backdropFilter: 'blur(8px)',
       zIndex: 1000,
-      display: 'flex',
+      display: isOpen ? 'flex' : 'none',
       justifyContent: 'center',
       alignItems: 'center',
       padding: '20px'
@@ -667,13 +666,36 @@ export default function DownloadModal({
             {/* 1. 快捷解析与下载面板 */}
             {activeTab === 'import' && (
               <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <div>
-                  <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>
-                    HuggingFace 模型快速解析与下载
-                  </h3>
-                  <p style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px', lineHeight: '1.4' }}>
-                    直接粘贴 HuggingFace 下载命令（如 <code style={{ color: 'var(--c-llama-sky)', background: 'var(--bg-input)', padding: '2px 4px', borderRadius: '4px', fontFamily: 'var(--font-mono)' }}>hf download hf://...</code>）或网页链接。
-                  </p>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+                  <div>
+                    <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>
+                      HuggingFace 模型快速解析与下载
+                    </h3>
+                    <p style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px', lineHeight: '1.4' }}>
+                      直接粘贴 HuggingFace 下载命令（如 <code style={{ color: 'var(--c-llama-sky)', background: 'var(--bg-input)', padding: '2px 4px', borderRadius: '4px', fontFamily: 'var(--font-mono)' }}>hf download hf://...</code>）或网页链接。
+                    </p>
+                  </div>
+                  <a
+                    href="https://huggingface.co/models"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-ghost"
+                    style={{
+                      fontSize: '12px',
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      textDecoration: 'none',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      flexShrink: 0,
+                      border: '1px solid var(--border-color)'
+                    }}
+                    title="前往 HuggingFace 官网浏览可下载的模型"
+                  >
+                    <ExternalLink size={13} />
+                    HF 官网模型库
+                  </a>
                 </div>
 
                 {/* 智能大输入框 */}

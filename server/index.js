@@ -673,6 +673,11 @@ app.post('/api/test-chat', async (req, res) => {
     }
   });
 
+  // 客户端断开（用户点击"停止"）时，同步终止对 llama-server 的上游请求，避免 GPU 继续空转生成
+  req.on('close', () => {
+    llamaReq.destroy();
+  });
+
   try {
     llamaReq.write(llamaReqBody);
     llamaReq.end();

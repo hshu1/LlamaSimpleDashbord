@@ -217,21 +217,25 @@ class LlamaManager extends EventEmitter {
   startHealthPolling() {
     if (this.healthCheckTimer) clearInterval(this.healthCheckTimer);
 
-    let attempts = 0;
+    // 持续轮询直到服务就绪或进程退出（大模型加载可能超过数分钟，不设静默超时上限；
+    // 进程异常退出由 close 事件兜底处理），进入 RUNNING 后立即停止轮询避免空转
     this.healthCheckTimer = setInterval(() => {
-      if (this.status !== 'STARTING' && this.status !== 'RUNNING') {
+      if (this.status !== 'STARTING') {
         clearInterval(this.healthCheckTimer);
+        this.healthCheckTimer = null;
         return;
       }
 
-      attempts++;
       const req = http.get(`http://${this.host}:${this.port}/health`, { timeout: 1000 }, (res) => {
         if (res.statusCode === 200 && this.status === 'STARTING') {
           this.status = 'RUNNING';
           this.addLog(`✅ 健康检查通过，服务已成功就绪 (http://${this.host}:${this.port})`, 'sys');
           this.emit('status_change', this.getStatus());
           clearInterval(this.healthCheckTimer);
+          this.healthCheckTimer = null;
         }
+        // 消费响应体，及时释放 socket
+        res.resume();
       });
 
       req.on('error', () => {
@@ -241,11 +245,6 @@ class LlamaManager extends EventEmitter {
       req.on('timeout', () => {
         req.destroy();
       });
-
-      if (attempts > 120 && this.status === 'STARTING') {
-        // 超过2分钟仍未就绪
-        clearInterval(this.healthCheckTimer);
-      }
     }, 1500);
   }
 

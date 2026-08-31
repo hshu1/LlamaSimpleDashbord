@@ -156,6 +156,14 @@ export default function App() {
           return [data, ...prev];
         });
       } else if (event === 'download_updated') {
+        // 清空队列广播（无 id）：前端同步移除已完成/已取消/失败记录
+        if (data?.type === 'clear_completed') {
+          setDownloadJobs((prev) => prev.filter((j) => !['completed', 'cancelled', 'failed'].includes(j.status)));
+          return;
+        }
+        // 无 id 的事件无法匹配任务，直接忽略，避免注入幽灵条目
+        if (!data?.id) return;
+
         setDownloadJobs((prev) => {
           const index = prev.findIndex((j) => j.id === data.id);
           if (index >= 0) {

@@ -194,6 +194,19 @@ export default function HomeView({
   const isStopping = serverStatus?.status === 'STOPPING';
   const isBusy = isStarting || isStopping;
 
+  // 本地每秒计时，基于后端返回的 startTime 实时计算运行时长（后端仅在状态变化时推送，不会持续更新 uptime）
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!serverStatus?.startTime || serverStatus.status === 'STOPPED') return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [serverStatus?.startTime, serverStatus?.status]);
+
+  const uptimeSeconds = serverStatus?.startTime
+    ? Math.max(0, Math.floor((now - new Date(serverStatus.startTime).getTime()) / 1000))
+    : (serverStatus?.uptime || 0);
+
   // 选中的模型
   const [selectedModel, setSelectedModel] = useState(config?.activeModel || (models[0]?.filename || ''));
   const [modelSearch, setModelSearch] = useState('');
@@ -495,9 +508,14 @@ export default function HomeView({
       addToast?.({ type: 'warning', title: '请选择模型', message: '请先在左侧选择一个 GGUF 模型文件' });
       return;
     }
+    const ctx = parseInt(params.ctxSize, 10);
+    if (!Number.isInteger(ctx) || ctx < 1 || ctx > 10000000) {
+      addToast?.({ type: 'warning', title: '上下文窗口无效', message: '上下文窗口需为 1 ~ 10,000,000 之间的正整数' });
+      return;
+    }
     onStartServer({
       modelFilename: selectedModel,
-      params
+      params: { ...params, ctxSize: ctx }
     });
   };
 
@@ -743,7 +761,7 @@ export default function HomeView({
                     <span>•</span>
                     <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <Clock size={13} />
-                      运行时间: <strong style={{ color: 'var(--primary)' }}>{formatDuration(serverStatus?.uptime)}</strong>
+                      运行时间: <strong style={{ color: 'var(--primary)' }}>{formatDuration(uptimeSeconds)}</strong>
                     </span>
                   </>
                 )}
@@ -856,13 +874,13 @@ export default function HomeView({
           </div>
         )}
 
-        {/* 展开的抽屉面板：实时终端 或 推断对话 */}
-        {topDrawer && (
-          <div style={{
+        {/* 展开的抽屉面板：实时终端 或 推断对话（始终挂载，收起时仅隐藏，防止对话状态与生成请求丢失） */}
+        <div style={{
             marginTop: '16px',
             paddingTop: '16px',
             borderTop: '1px solid var(--border-color)',
-            animation: 'fadeIn 0.2s ease-out'
+            animation: 'fadeIn 0.2s ease-out',
+            display: topDrawer ? 'block' : 'none'
           }}>
             <div style={{
               display: 'flex',
@@ -900,13 +918,14 @@ export default function HomeView({
               </button>
             </div>
 
-            {topDrawer === 'logs' ? (
+            {/* 两个面板均保持挂载，仅通过显隐切换，避免切走时对话状态丢失、生成中的请求无法停止 */}
+            <div style={{ display: topDrawer === 'logs' ? 'block' : 'none' }}>
               <LogViewer logs={logs} onClear={onClearLogs} addToast={addToast} />
-            ) : (
+            </div>
+            <div style={{ display: topDrawer === 'chat' ? 'block' : 'none' }}>
               <ChatPlayground serverStatus={serverStatus} addToast={addToast} />
-            )}
+            </div>
           </div>
-        )}
       </div>
 
       {/* 核心三列看板布局 (流水线式：1.已选模型 -> 2.一键方案 -> 3.参数启动) */}
@@ -1554,23 +1573,56 @@ export default function HomeView({
                 </div>
               </div>
 
-              {/* 2. 上下文窗口大小 (-c / --ctx-size) */}
+              {/* 2. 上下文窗口大小 (-c / --ctx-size)，支持 1 ~ 10,000,000 任意正整数自定义 */}
               <div>
-                <label className="input-label" style={{ marginBottom: '3px', fontSize: '11.5px', fontWeight: 600 }}>上下文窗口 (-c / --ctx-size):</label>
-                <select
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
+                  <label className="input-label" style={{ margin: 0, fontSize: '11.5px', fontWeight: 600 }}>上下文窗口 (-c / --ctx-size):</label>
+                  <span style={{ color: 'var(--primary)', fontWeight: 700, fontSize: '12px' }}>
+                    {Number(params.ctxSize) >= 1000 ? `${(Number(params.ctxSize) / 1000).toFixed(Number(params.ctxSize) % 1000 === 0 ? 0 : 1)}K` : params.ctxSize}
+                  </span>
+                </div>
+                <input
+                  type="number"
+                  min="1"
+                  max="10000000"
+                  step="1"
                   value={params.ctxSize}
-                  onChange={(e) => setParams({ ...params, ctxSize: parseInt(e.target.value, 10) })}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (Number.isNaN(v)) {
+                      setParams({ ...params, ctxSize: '' });
+                    } else {
+                      setParams({ ...params, ctxSize: Math.min(10000000, Math.max(1, v)) });
+                    }
+                  }}
                   disabled={isRunning}
-                  className="input-select"
+                  className="input-text"
                   style={{ fontSize: '11.5px', padding: '5px 7px' }}
-                >
-                  <option value={4096}>4,096 (超轻量 4K)</option>
-                  <option value={8000}>8,000 (日常 8K 推荐)</option>
-                  <option value={16384}>16,384 (16K)</option>
-                  <option value={32768}>32,768 (32K 长对话/代码)</option>
-                  <option value={65536}>65,536 (64K 极限长文本)</option>
-                  <option value={131072}>131,072 (128K 超长上下文)</option>
-                </select>
+                  title="可输入任意正整数（1 ~ 10,000,000）"
+                />
+                {/* 常用档位快捷选择 */}
+                <div style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                  {[4096, 8000, 16384, 32768, 65536, 131072].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setParams({ ...params, ctxSize: v })}
+                      style={{
+                        fontSize: '10px',
+                        padding: '1px 6px',
+                        borderRadius: '4px',
+                        border: `1px solid ${params.ctxSize === v ? 'var(--primary)' : 'var(--border-color)'}`,
+                        background: params.ctxSize === v ? 'rgba(14, 165, 233, 0.12)' : 'transparent',
+                        color: params.ctxSize === v ? 'var(--primary)' : 'var(--text-dim)',
+                        cursor: isRunning ? 'not-allowed' : 'pointer',
+                        fontWeight: params.ctxSize === v ? 700 : 500
+                      }}
+                    >
+                      {v / 1000}K
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* 3. Flash Attention 闪光注意力 (-fa on) */}
