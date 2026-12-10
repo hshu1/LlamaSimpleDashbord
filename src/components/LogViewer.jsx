@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { copyText } from '../utils/clipboard.js';
 import { Terminal, Trash2, Copy, ArrowDown, Search, Filter, ShieldAlert } from 'lucide-react';
 
-export default function LogViewer({ logs = [], onClear, addToast }) {
+export default function LogViewer({ logs = [], onClear, addToast, title = '实时终端输出' }) {
   const [filter, setFilter] = useState('all'); // all, stdout, stderr, sys
   const [search, setSearch] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
@@ -19,10 +20,14 @@ export default function LogViewer({ logs = [], onClear, addToast }) {
     return true;
   });
 
-  const handleCopyLogs = () => {
-    const text = filteredLogs.map(l => `[${l.time.substring(11, 19)}] [${l.source}] ${l.content}`).join('\n');
-    navigator.clipboard.writeText(text);
-    addToast?.({ type: 'success', title: '复制成功', message: `已复制 ${filteredLogs.length} 条日志` });
+  const handleCopyLogs = async () => {
+    const text = filteredLogs.map(l => `[${l.time?.slice(11, 19) || '--:--:--'}] [${l.source}] ${l.content}`).join('\n');
+    try {
+      await copyText(text);
+      addToast?.({ type: 'success', title: '复制成功', message: `已复制 ${filteredLogs.length} 条日志` });
+    } catch (e) {
+      addToast?.({ type: 'error', title: '复制失败', message: e.message });
+    }
   };
 
   return (
@@ -40,7 +45,7 @@ export default function LogViewer({ logs = [], onClear, addToast }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--c-llama-sky)', fontWeight: 700, fontSize: '14px' }}>
             <Terminal size={18} />
-            <span>实时终端输出</span>
+            <span style={{ overflowWrap: 'anywhere' }}>{title}</span>
           </div>
           <span className="badge badge-neutral" style={{ fontSize: '11px' }}>
             {logs.length} 行
@@ -113,10 +118,12 @@ export default function LogViewer({ logs = [], onClear, addToast }) {
 
           {/* 清屏 */}
           <button
+            hidden={!onClear}
+            disabled={!onClear}
             onClick={onClear}
             className="btn btn-ghost"
             style={{ padding: '4px 8px', height: '28px', fontSize: '11px', color: 'var(--c-rose)' }}
-            title="清空日志缓存"
+            title="清空全部日志"
           >
             <Trash2 size={12} />
           </button>

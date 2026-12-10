@@ -21,6 +21,7 @@ export default function App() {
   const [downloadJobs, setDownloadJobs] = useState([]);
   const [serverStatus, setServerStatus] = useState({ status: 'STOPPED' });
   const [logs, setLogs] = useState([]);
+  const [presetResetVersion, setPresetResetVersion] = useState(0);
   const [toasts, setToasts] = useState([]);
 
   // 动态同步主题到 DOM 根节点及系统偏好监听
@@ -145,6 +146,8 @@ export default function App() {
         setServerStatus(data);
       } else if (event === 'log') {
         setLogs((prev) => [...prev, data].slice(-2000));
+      } else if (event === 'logs_cleared') {
+        setLogs([]);
       } else if (event === 'download_progress') {
         setDownloadJobs((prev) => {
           const index = prev.findIndex((j) => j.id === data.id);
@@ -158,13 +161,15 @@ export default function App() {
       } else if (event === 'download_updated') {
         // 清空队列广播（无 id）：前端同步移除已完成/已取消/失败记录
         if (data?.type === 'clear_completed') {
-          setDownloadJobs((prev) => prev.filter((j) => !['completed', 'cancelled', 'failed'].includes(j.status)));
+          const removed = new Set(data.ids);
+          setDownloadJobs((prev) => prev.filter((j) => !removed.has(j.id)));
           return;
         }
         // 无 id 的事件无法匹配任务，直接忽略，避免注入幽灵条目
         if (!data?.id) return;
 
         setDownloadJobs((prev) => {
+          if (data.status === 'deleted') return prev.filter(job => job.id !== data.id);
           const index = prev.findIndex((j) => j.id === data.id);
           if (index >= 0) {
             const updated = [...prev];
@@ -199,9 +204,69 @@ export default function App() {
   const handleStartServer = async (payload) => {
     try {
       await api.startServer(payload);
-      addToast({ type: 'info', title: '启动指令已下发', message: '正在启动 llama-server 并加载模型...' });
+      await fetchModels();
+      addToast({
+        type: 'info',
+        title: '启动指令已下发',
+        message: payload?.routerOnly
+          ? '正在启动 Router 多模型网关（空载待命模式）...'
+          : '正在启动 llama-server 服务...'
+      });
     } catch (e) {
       addToast({ type: 'error', title: '启动失败', message: e.message });
+    }
+  };
+
+  // 动态加载单个或批量模型（Router 多模型并行）
+  const handleLoadModels = async (payload) => {
+    try {
+      const res = await api.loadServerModels(payload);
+      await fetchModels();
+      const count = Array.isArray(payload?.models) ? payload.models.length : 1;
+      if (res?.action === 'reloaded_router_with_snapshot') {
+        addToast({
+          type: 'info',
+          title: '已同步新参数并恢复模型',
+          message: `路由配置已热刷新，正在自动加载 ${res.restored?.length || count} 个模型...`
+        });
+      } else {
+        addToast({
+          type: 'info',
+          title: count > 1 ? `正在批量加载 ${count} 个模型` : '模型加载指令已下发',
+          message: count > 1
+            ? '路由网关正在按序加载所选模型至显存，请留意状态胶囊变化...'
+            : `正在向路由网关请求加载 ${payload?.modelFilename || '所选模型'}...`
+        });
+      }
+      return res;
+    } catch (e) {
+      addToast({ type: 'error', title: '加载模型失败', message: e.message });
+      throw e;
+    }
+  };
+
+  // 卸载单个、部分或一键暂停全部模型
+  const handleUnloadModels = async (payload = {}) => {
+    try {
+      const res = await api.unloadServerModels(payload);
+      if (payload.all) {
+        addToast({
+          type: 'success',
+          title: '已暂停全部模型',
+          message: '所有已驻留模型均已卸载并释放显存，路由网关保持在线待命，可重新多选开启其他模型。'
+        });
+      } else {
+        const targetLabel = payload.modelFilename || (payload.modelFilenames || []).join(', ');
+        addToast({
+          type: 'info',
+          title: '模型已卸载',
+          message: `已卸载 ${targetLabel || '指定模型'} 并释放对应显存`
+        });
+      }
+      return res;
+    } catch (e) {
+      addToast({ type: 'error', title: '卸载模型失败', message: e.message });
+      throw e;
     }
   };
 
@@ -209,40 +274,66 @@ export default function App() {
   const handleStopServer = async () => {
     try {
       await api.stopServer();
-      addToast({ type: 'info', title: '正在停止', message: '正在安全关闭 llama-server 服务...' });
+      addToast({ type: 'info', title: '正在停止', message: '正在安全关闭 llama-server 服务及所有子进程...' });
     } catch (e) {
       addToast({ type: 'error', title: '停止失败', message: e.message });
     }
   };
 
-  // 重启服务处理
+  // 重启服务处理（Router 模式下自动记忆并恢复此前已加载的所有模型）
   const handleRestartServer = async () => {
     try {
+      const wasRouter = serverStatus?.mode === 'router' || (config?.serverMode || 'router') === 'router';
+      const loadedFilenames = wasRouter
+        ? (serverStatus?.loadedModels || []).map(m => m.filename).filter(Boolean)
+        : [];
+      const prevSingleModel = serverStatus?.activeModel;
+      const prevParams = serverStatus?.currentParams || config?.launchParams;
+
       await api.stopServer();
-      setTimeout(async () => {
-        if (serverStatus.activeModel) {
-          await api.startServer({
-            modelFilename: serverStatus.activeModel,
-            params: serverStatus.currentParams || config.launchParams
-          });
-          addToast({ type: 'info', title: '正在重启', message: '服务正在重启中...' });
-        }
-      }, 1000);
+      await new Promise((r) => setTimeout(r, 600));
+      if (wasRouter) {
+        await api.startServer({
+          mode: 'router',
+          modelFilenames: loadedFilenames,
+          routerOnly: loadedFilenames.length === 0
+        });
+        addToast({
+          type: 'info',
+          title: '正在重启路由网关',
+          message: loadedFilenames.length > 0
+            ? `网关重启中，将自动恢复 ${loadedFilenames.length} 个已加载模型...`
+            : '路由网关正在重启至待命状态...'
+        });
+      } else if (prevSingleModel) {
+        await api.startServer({
+          mode: 'single',
+          modelFilename: prevSingleModel,
+          params: prevParams
+        });
+        addToast({ type: 'info', title: '正在重启', message: '服务正在重启中...' });
+      }
     } catch (e) {
       addToast({ type: 'error', title: '重启失败', message: e.message });
     }
   };
 
-  // 从本地模型库或收藏夹一键载入并启动
+  // 从本地模型库或收藏夹一键载入并启动（Router 模式下零中断并行加开）
   const handleStartSpecificModel = async (filename) => {
     try {
+      const useRouter = (config?.serverMode || 'router') === 'router';
+      if (useRouter) {
+        await handleLoadModels({ modelFilename: filename });
+        return;
+      }
+
       if (serverStatus.status === 'RUNNING') {
         await api.stopServer();
         await new Promise((r) => setTimeout(r, 800));
       }
       await api.startServer({
-        modelFilename: filename,
-        params: config?.launchParams
+        mode: 'single',
+        modelFilename: filename
       });
       
       addToast({ type: 'success', title: '已切换模型', message: `正在启动 ${filename}...` });
@@ -305,6 +396,10 @@ export default function App() {
       const res = await api.resetConfig();
       if (res.success) {
         setConfig(res.config);
+        const resetTheme = res.config?.theme || 'system';
+        setTheme(resetTheme);
+        localStorage.setItem('lamma_theme', resetTheme);
+        setPresetResetVersion(version => version + 1);
         setConfigMeta({
           isCustomized: false,
           overriddenKeys: []
@@ -388,9 +483,9 @@ export default function App() {
   };
 
   // 恢复 / 继续下载
-  const handleResumeDownload = async (jobId) => {
+  const handleResumeDownload = async (jobId, { endpoint = config?.hfMirror, token } = {}) => {
     try {
-      await api.resumeDownload({ jobId, endpoint: config.hfMirror, token: config.hfToken });
+      await api.resumeDownload({ jobId, endpoint, token });
       addToast({ type: 'info', title: '下载已继续', message: '正在通过断点续传恢复下载...' });
       fetchDownloadJobs();
     } catch (e) {
@@ -464,6 +559,15 @@ export default function App() {
     }
   };
 
+  const handleClearLogs = async () => {
+    try {
+      await api.clearLogs();
+      setLogs([]);
+    } catch (e) {
+      addToast({ type: 'error', title: '清空日志失败', message: e.message });
+    }
+  };
+
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       {/* 顶部导航 */}
@@ -487,7 +591,11 @@ export default function App() {
             onStartServer={handleStartServer}
             onStopServer={handleStopServer}
             onRestartServer={handleRestartServer}
-            onClearLogs={() => setLogs([])}
+            onLoadModels={handleLoadModels}
+            onUnloadModels={handleUnloadModels}
+            onUpdateModelMeta={handleUpdateModelMeta}
+            onClearLogs={handleClearLogs}
+            presetResetVersion={presetResetVersion}
             onDownloadClick={() => setIsDownloadOpen(true)}
             addToast={addToast}
           />
@@ -501,7 +609,6 @@ export default function App() {
         config={config}
         configMeta={configMeta}
         theme={theme}
-        onThemeChange={handleThemeChange}
         onSaveConfig={handleSaveConfig}
         onResetConfig={handleResetConfig}
         onOpenFolder={handleOpenFolder}

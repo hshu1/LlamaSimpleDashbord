@@ -6,6 +6,7 @@ server/config/lamma.db
 server/config/lamma.db-wal
 server/config/lamma.db-shm
 server/config/*.db*
+server/config/launcher-*.json
 *.db
 *.db-wal
 *.db-shm

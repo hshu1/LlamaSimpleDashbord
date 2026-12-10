@@ -25,7 +25,10 @@ export default function Header({
   addToast 
 }) {
   const isRunning = serverStatus?.status === 'RUNNING';
-  const endpoint = serverStatus?.endpoint || `http://${serverStatus?.host || '127.0.0.1'}:${serverStatus?.port || 8080}`;
+  const safeHost = (!serverStatus?.host || serverStatus.host === '0.0.0.0' || serverStatus.host === '::')
+    ? '127.0.0.1'
+    : serverStatus.host;
+  const endpoint = serverStatus?.endpoint || `http://${safeHost}:${serverStatus?.port || 8080}`;
 
   const handleWebUIClick = () => {
     if (isRunning) {

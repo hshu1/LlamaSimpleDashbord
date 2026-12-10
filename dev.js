@@ -1,16 +1,10 @@
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-console.log('\x1b[36m====================================================\x1b[0m');
-console.log('\x1b[36m  🚀 正在启动开发模式 (Development Mode)... \x1b[0m');
-console.log('\x1b[32m  👉 前端开发服务 (HMR 热更新): http://localhost:5173 \x1b[0m');
-console.log('\x1b[34m  👉 后端 API 接口服务:         http://localhost:5175 \x1b[0m');
-console.log('\x1b[36m====================================================\x1b[0m\n');
 
 const isWin = process.platform === 'win32';
 const nodeExec = process.execPath;
@@ -41,15 +35,10 @@ function cleanup() {
   console.log('\n\x1b[33m[INFO] 正在安全停止所有服务...\x1b[0m');
 
   if (isWin) {
-    if (serverProcess && serverProcess.pid) {
-      try {
-        spawn('taskkill', ['/pid', serverProcess.pid.toString(), '/T', '/F'], { stdio: 'ignore' });
-      } catch (e) {}
-    }
-    if (viteProcess && viteProcess.pid) {
-      try {
-        spawn('taskkill', ['/pid', viteProcess.pid.toString(), '/T', '/F'], { stdio: 'ignore' });
-      } catch (e) {}
+    for (const child of [serverProcess, viteProcess]) {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      }
     }
   } else {
     try {
@@ -73,12 +62,10 @@ viteProcess.on('exit', (code) => {
 
 process.on('SIGINT', () => {
   cleanup();
-  process.exit(0);
 });
 
 process.on('SIGTERM', () => {
   cleanup();
-  process.exit(0);
 });
 
 process.on('exit', () => {

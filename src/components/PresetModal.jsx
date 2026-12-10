@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, 
   Bookmark, 
@@ -37,6 +37,7 @@ export default function PresetModal({
   const [tags, setTags] = useState([]);
   const [tagInput, setTagInput] = useState('');
   const [presetParams, setPresetParams] = useState({});
+  const initialized = useRef(false);
 
   // 严格过滤仅保留未被隐藏的已有模型
   const visibleModels = useMemo(() => {
@@ -46,7 +47,11 @@ export default function PresetModal({
   const hasVisibleModels = visibleModels.length > 0;
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      initialized.current = false;
+    } else if (!initialized.current) {
+      initialized.current = true;
+      setTagInput('');
       if (initialPreset) {
         setName(initialPreset.name || '');
         setDesc(initialPreset.desc || '');

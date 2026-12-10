@@ -38,7 +38,12 @@ export function getDb() {
   }
 
   // 初始化数据库表
-  initSchema(dbInstance);
+  const existingBookmarks = dbInstance.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bookmarks'").get();
+  transaction(() => {
+    initSchema(dbInstance);
+    dbInstance.exec('CREATE TABLE IF NOT EXISTS storage_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    dbInstance.prepare('INSERT OR IGNORE INTO storage_state VALUES (?, ?)').run('bookmarks', existingBookmarks ? 'ready' : 'pending');
+  });
 
   // 尝试自动迁移旧版 JSON 数据（如果数据库为空且存在历史数据）
   migrateLegacyJsonData(dbInstance);
@@ -118,49 +123,51 @@ function initSchema(db) {
       is_hidden INTEGER DEFAULT 0,
       is_broken INTEGER DEFAULT 0,
       tags TEXT DEFAULT '[]',
+      launch_params TEXT DEFAULT NULL,
       updated_at TEXT NOT NULL
     );
   `);
+
+  // 动态自动迁移 model_metadata 表结构（增加 launch_params 字段）
+  try {
+    const metaInfo = db.prepare('PRAGMA table_info(model_metadata)').all();
+    const metaCols = metaInfo.map(c => c.name);
+    if (!metaCols.includes('launch_params')) {
+      db.exec('ALTER TABLE model_metadata ADD COLUMN launch_params TEXT DEFAULT NULL;');
+    }
+  } catch (e) {
+    console.error('[Storage] 自动迁移 model_metadata 表结构异常:', e);
+  }
 }
 
 /**
  * 平滑迁移或初始化默认 JSON 文件数据到 SQLite
  */
 function migrateLegacyJsonData(db) {
+  if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get()?.value !== 'pending') return;
   try {
-    const countQuery = db.prepare('SELECT COUNT(*) as count FROM bookmarks');
-    const { count } = countQuery.get();
-    if (count === 0 && fs.existsSync(DEFAULT_BOOKMARKS_JSON)) {
-      try {
-        const raw = fs.readFileSync(DEFAULT_BOOKMARKS_JSON, 'utf-8');
-        const list = JSON.parse(raw);
-        if (Array.isArray(list) && list.length > 0) {
-          const insertStmt = db.prepare(`
-            INSERT INTO bookmarks (id, name, repo_id, filename, source_url, description, tags, size, added_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `);
-          for (const item of list) {
-            insertStmt.run(
-              item.id || ('bm_' + Date.now() + Math.random().toString(36).substring(2, 6)),
-              item.name || item.filename || '未命名',
-              item.repoId || '',
-              item.filename || '',
-              item.sourceUrl || '',
-              item.description || '',
-              JSON.stringify(item.tags || []),
-              item.size || '未知',
-              item.addedAt || new Date().toISOString(),
-              new Date().toISOString()
-            );
-          }
-          console.log(`[Storage] 已成功从 bookmarks.default.json 载入 ${list.length} 条默认收藏数据至 SQLite 数据库。`);
-        }
-      } catch (err) {
-        console.error('[Storage] 自动载入默认 bookmarks 失败:', err);
-      }
-    }
-  } catch (e) {
-    console.error('[Storage] 迁移检查异常:', e);
+    transaction(() => {
+      if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get().value !== 'pending') return;
+      // 初始化模板此前读取失败时，保留用户在此期间添加的收藏。
+      if (!db.prepare('SELECT 1 FROM bookmarks LIMIT 1').get()) insertDefaultBookmarks(db, getDefaultBookmarks());
+      db.exec("UPDATE storage_state SET value='ready' WHERE key='bookmarks'");
+    });
+  } catch (err) {
+    console.error('[Storage] 默认收藏加载失败：', err.message);
+  }
+}
+
+// SAVEPOINT 支持配置保存与批量模型元数据更新共用同一外层事务。
+export function transaction(write) {
+  const db = getDb();
+  db.exec('SAVEPOINT dashboard_write');
+  try {
+    const result = write();
+    db.exec('RELEASE dashboard_write');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK TO dashboard_write; RELEASE dashboard_write');
+    throw err;
   }
 }
 
@@ -238,8 +245,14 @@ export function getAllUserSettings() {
  */
 export function clearAllUserSettings() {
   const db = getDb();
-  db.exec('DELETE FROM user_settings;');
-  db.exec('DELETE FROM presets;');
+  db.exec('BEGIN');
+  try {
+    db.exec('DELETE FROM user_settings; DELETE FROM presets;');
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 // ----------------- 个人预设 (presets) 接口 -----------------
@@ -255,12 +268,12 @@ export function getUserPresets(modelFilename = null) {
   if (modelFilename) {
     stmt = db.prepare(`
       SELECT * FROM presets 
-      WHERE model_filename IS NULL OR model_filename = '' OR model_filename = ?
+      WHERE is_custom <> 0 AND (model_filename IS NULL OR model_filename = '' OR model_filename = ? COLLATE NOCASE)
       ORDER BY priority DESC, updated_at DESC
     `);
     rows = stmt.all(modelFilename);
   } else {
-    stmt = db.prepare('SELECT * FROM presets ORDER BY priority DESC, updated_at DESC');
+    stmt = db.prepare('SELECT * FROM presets WHERE is_custom <> 0 ORDER BY priority DESC, updated_at DESC');
     rows = stmt.all();
   }
 
@@ -366,6 +379,7 @@ export function saveUserPreset(preset = {}) {
       params = excluded.params,
       model_filename = excluded.model_filename,
       priority = excluded.priority,
+      is_custom = excluded.is_custom,
       updated_at = excluded.updated_at
   `);
 
@@ -401,33 +415,21 @@ export function deleteUserPreset(id) {
  */
 export function saveUserPresets(presets) {
   if (!Array.isArray(presets)) return;
-  const db = getDb();
-  db.exec('DELETE FROM presets;');
-
-  const stmt = db.prepare(`
-    INSERT INTO presets (id, name, desc, tags, raw_command, params, model_filename, priority, is_custom, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const now = new Date().toISOString();
+  const byId = new Map();
   for (const p of presets) {
-    const rawPriority = typeof p.priority === 'number' ? p.priority : parseFloat(p.priority);
-    const priority = isNaN(rawPriority) ? 50.0 : Math.max(0, Math.min(100, parseFloat(rawPriority.toFixed(2))));
-    const modelFilename = (p.modelFilename && p.modelFilename.trim() && p.modelFilename !== 'all') ? p.modelFilename.trim() : null;
+    if (p && p.isCustom !== false) byId.set(p.id || Symbol(), p);
+  }
 
-    stmt.run(
-      p.id || ('preset_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
-      p.name || p.id,
-      p.desc || '',
-      JSON.stringify(p.tags || []),
-      p.rawCommand || '',
-      JSON.stringify(p.params || {}),
-      modelFilename,
-      priority,
-      p.isCustom !== false ? 1 : 0,
-      p.createdAt || now,
-      now
-    );
+  const db = getDb();
+  db.exec('BEGIN');
+  try {
+    db.exec('DELETE FROM presets WHERE is_custom = 0');
+    // 配置快照可能只包含当前模型的预设，保留未随快照提交的条目。
+    for (const preset of byId.values()) saveUserPreset(preset);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 }
 
@@ -450,18 +452,25 @@ export function getAllBookmarks() {
   const stmt = db.prepare('SELECT * FROM bookmarks ORDER BY rowid DESC');
   const rows = stmt.all();
 
-  return rows.map(r => ({
-    id: r.id,
-    name: r.name,
-    repoId: r.repo_id,
-    filename: r.filename,
-    sourceUrl: r.source_url || '',
-    description: r.description || '',
-    tags: r.tags ? JSON.parse(r.tags) : [],
-    size: (r.size && r.size.trim()) ? r.size : '未知',
-    addedAt: r.added_at,
-    updatedAt: r.updated_at
-  }));
+  return rows.map(r => {
+    let tags = [];
+    try {
+      const parsed = JSON.parse(r.tags || '[]');
+      if (Array.isArray(parsed)) tags = parsed;
+    } catch {}
+    return {
+      id: r.id,
+      name: r.name,
+      repoId: r.repo_id,
+      filename: r.filename,
+      sourceUrl: r.source_url || '',
+      description: r.description || '',
+      tags,
+      size: (r.size && r.size.trim()) ? r.size : '未知',
+      addedAt: r.added_at,
+      updatedAt: r.updated_at
+    };
+  });
 }
 
 /**
@@ -545,48 +554,46 @@ export function updateBookmarkSize(filename, size) {
  * 获取 JSON 默认初始收藏列表 (只读模板)
  */
 export function getDefaultBookmarks() {
-  if (fs.existsSync(DEFAULT_BOOKMARKS_JSON)) {
-    try {
-      const raw = fs.readFileSync(DEFAULT_BOOKMARKS_JSON, 'utf-8');
-      return JSON.parse(raw);
-    } catch (e) {
-      console.error('[Storage] 读取默认收藏夹 JSON 失败:', e);
-    }
-  }
-  return [];
+  const list = JSON.parse(fs.readFileSync(DEFAULT_BOOKMARKS_JSON, 'utf8'));
+  if (!Array.isArray(list) || list.some(item =>
+    !item || !['repoId', 'filename'].every(key => typeof item[key] === 'string' && item[key].trim()) ||
+    ['id', 'name', 'sourceUrl', 'description', 'size', 'addedAt'].some(key => item[key] != null && typeof item[key] !== 'string') ||
+    (item.tags != null && !(Array.isArray(item.tags) && item.tags.every(tag => typeof tag === 'string')))
+  )) throw new Error('默认收藏模板格式错误');
+  return list;
 }
 
-/**
- * 一键重置收藏夹为出厂默认 JSON 模板
- */
-export function resetBookmarksToDefault() {
-  const db = getDb();
-  db.exec('DELETE FROM bookmarks;');
-
-  const defaultList = getDefaultBookmarks();
-  if (Array.isArray(defaultList) && defaultList.length > 0) {
-    const insertStmt = db.prepare(`
-      INSERT INTO bookmarks (id, name, repo_id, filename, source_url, description, tags, size, added_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const now = new Date().toISOString();
-    for (const item of defaultList) {
-      insertStmt.run(
-        item.id || ('bm_' + Date.now() + Math.random().toString(36).substring(2, 6)),
-        item.name || item.filename || '未命名',
-        item.repoId || '',
-        item.filename || '',
-        item.sourceUrl || '',
-        item.description || '',
-        JSON.stringify(item.tags || []),
-        item.size || '未知',
-        item.addedAt || now,
-        now
-      );
-    }
+function insertDefaultBookmarks(db, defaultList) {
+  const insertStmt = db.prepare(`
+    INSERT INTO bookmarks (id, name, repo_id, filename, source_url, description, tags, size, added_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const now = new Date().toISOString();
+  for (const item of defaultList) {
+    insertStmt.run(
+      item.id || ('bm_' + Date.now() + Math.random().toString(36).substring(2, 6)),
+      item.name || item.filename || '未命名',
+      item.repoId || '',
+      item.filename || '',
+      item.sourceUrl || '',
+      item.description || '',
+      JSON.stringify(item.tags || []),
+      item.size || '未知',
+      item.addedAt || now,
+      now
+    );
   }
+}
 
-  return getAllBookmarks();
+export function resetBookmarksToDefault() {
+  const list = getDefaultBookmarks();
+  const db = getDb();
+  return transaction(() => {
+    db.exec('DELETE FROM bookmarks');
+    insertDefaultBookmarks(db, list);
+    db.exec("UPDATE storage_state SET value='ready' WHERE key='bookmarks'");
+    return getAllBookmarks();
+  });
 }
 
 // ----------------- 模型元数据与状态管理 (model_metadata) 接口 -----------------
@@ -601,9 +608,15 @@ export function getAllModelMetadata() {
   const map = {};
   for (const r of rows) {
     let parsedTags = [];
+    let parsedLaunchParams = null;
     try {
       parsedTags = typeof r.tags === 'string' ? JSON.parse(r.tags) : (r.tags || []);
     } catch {}
+    if (r.launch_params) {
+      try {
+        parsedLaunchParams = typeof r.launch_params === 'string' ? JSON.parse(r.launch_params) : r.launch_params;
+      } catch {}
+    }
 
     map[r.filename] = {
       filename: r.filename,
@@ -612,6 +625,7 @@ export function getAllModelMetadata() {
       isHidden: r.is_hidden === 1,
       isBroken: r.is_broken === 1,
       tags: Array.isArray(parsedTags) ? parsedTags : [],
+      launchParams: (parsedLaunchParams && typeof parsedLaunchParams === 'object') ? parsedLaunchParams : null,
       updatedAt: r.updated_at
     };
   }
@@ -629,9 +643,15 @@ export function getModelMetadata(filename) {
   if (!r) return null;
 
   let parsedTags = [];
+  let parsedLaunchParams = null;
   try {
     parsedTags = typeof r.tags === 'string' ? JSON.parse(r.tags) : (r.tags || []);
   } catch {}
+  if (r.launch_params) {
+    try {
+      parsedLaunchParams = typeof r.launch_params === 'string' ? JSON.parse(r.launch_params) : r.launch_params;
+    } catch {}
+  }
 
   return {
     filename: r.filename,
@@ -640,6 +660,7 @@ export function getModelMetadata(filename) {
     isHidden: r.is_hidden === 1,
     isBroken: r.is_broken === 1,
     tags: Array.isArray(parsedTags) ? parsedTags : [],
+    launchParams: (parsedLaunchParams && typeof parsedLaunchParams === 'object') ? parsedLaunchParams : null,
     updatedAt: r.updated_at
   };
 }
@@ -660,20 +681,24 @@ export function saveModelMetadata(filename, updates = {}) {
   const isHidden = updates.isHidden !== undefined ? (updates.isHidden ? 1 : 0) : (existing?.is_hidden || 0);
   const isBroken = updates.isBroken !== undefined ? (updates.isBroken ? 1 : 0) : (existing?.is_broken || 0);
   const tags = updates.tags !== undefined ? JSON.stringify(updates.tags) : (existing?.tags || '[]');
+  const launchParams = updates.launchParams !== undefined
+    ? (updates.launchParams && typeof updates.launchParams === 'object' ? JSON.stringify(updates.launchParams) : null)
+    : (existing?.launch_params ?? null);
 
   const stmt = db.prepare(`
-    INSERT INTO model_metadata (filename, custom_name, description, is_hidden, is_broken, tags, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO model_metadata (filename, custom_name, description, is_hidden, is_broken, tags, launch_params, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(filename) DO UPDATE SET
       custom_name = excluded.custom_name,
       description = excluded.description,
       is_hidden = excluded.is_hidden,
       is_broken = excluded.is_broken,
       tags = excluded.tags,
+      launch_params = excluded.launch_params,
       updated_at = excluded.updated_at
   `);
 
-  stmt.run(filename, customName, description, isHidden, isBroken, tags, now);
+  stmt.run(filename, customName, description, isHidden, isBroken, tags, launchParams, now);
   return getAllModelMetadata();
 }
 

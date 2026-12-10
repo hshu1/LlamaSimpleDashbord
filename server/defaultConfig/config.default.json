@@ -38,6 +38,12 @@
   "hfToken": "",
   "activeModel": "",
   "hideOfficialPresets": false,
+  "serverMode": "router",
+  "routerConfig": {
+    "modelsMax": 5,
+    "modelsAutoload": true,
+    "sleepIdleSeconds": -1
+  },
   "launchParams": {
     "nGpuLayers": 99,
     "ctxSize": 8000,
@@ -49,6 +55,7 @@
     "cacheTypeV": "f16",
     "mcpProxy": false,
     "embeddings": false,
+    "reranking": false,
     "extraArgs": ""
   },
   "presets": [

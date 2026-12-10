@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { copyText } from '../utils/clipboard.js';
 import { 
   DownloadCloud, 
   Bookmark, 
@@ -133,18 +134,24 @@ export default function DownloadModal({
   const [isMirrorDropdownOpen, setIsMirrorDropdownOpen] = useState(false);
   const mirrorDropdownRef = useRef(null);
 
-  const [hfToken, setHfToken] = useState(config?.hfToken || '');
+  const [hfToken, setHfToken] = useState('');
   const [isSavingHfConfig, setIsSavingHfConfig] = useState(false);
+  const savedMirror = config?.hfMirror || 'https://hf-mirror.com';
+  const [clearToken, setClearToken] = useState(false);
+  const savedCustomMirrors = JSON.stringify(config?.customMirrors || []);
 
   useEffect(() => {
-    if (config) {
-      if (config.hfMirror) setSelectedMirror(config.hfMirror);
-      if (config.customMirrors) {
-        setCustomMirrors(config.customMirrors.filter(m => !FIXED_URLS.has(m)));
-      }
-      if (config.hfToken !== undefined) setHfToken(config.hfToken || '');
-    }
-  }, [config]);
+    setSelectedMirror(savedMirror);
+  }, [savedMirror]);
+
+  useEffect(() => {
+    setHfToken('');
+    setClearToken(false);
+  }, [selectedMirror]);
+
+  useEffect(() => {
+    setCustomMirrors(JSON.parse(savedCustomMirrors).filter(m => !FIXED_URLS.has(m)));
+  }, [savedCustomMirrors]);
 
   // 点击外部收起下拉框
   useEffect(() => {
@@ -173,6 +180,15 @@ export default function DownloadModal({
   const hiddenModelsCount = models.filter(m => m.isHidden).length;
   const brokenModelsCount = models.filter(m => m.isBroken).length;
 
+  useEffect(() => {
+    if (brokenModelsCount === 0) setLocalFilter(filter => filter === 'BROKEN' ? 'ALL' : filter);
+  }, [brokenModelsCount]);
+
+  const resumeWithCurrentSettings = jobId => onResumeDownload?.(jobId, {
+    endpoint: selectedMirror.trim() || 'https://hf-mirror.com',
+    token: clearToken ? '' : hfToken.trim() || undefined
+  });
+
   // 保存 HF 默认下载配置到 SQLite
   const handleSaveHfConfig = async () => {
     setIsSavingHfConfig(true);
@@ -190,8 +206,10 @@ export default function DownloadModal({
         await onSaveConfig({
           hfMirror: cleanMirror,
           customMirrors: fullMirrors,
-          hfToken: hfToken.trim()
+          hfToken: clearToken ? '' : hfToken.trim() || undefined
         });
+        setHfToken('');
+        setClearToken(false);
         addToast?.({ type: 'success', title: '配置已保存', message: 'HuggingFace 镜像源与 Token 已持久化保存到系统配置' });
       }
     } catch (e) {
@@ -283,9 +301,13 @@ export default function DownloadModal({
   };
 
   // 复制文件路径
-  const handleCopyPath = (pathStr) => {
-    navigator.clipboard.writeText(pathStr);
-    addToast?.({ type: 'success', title: '已复制', message: '完整路径已复制到剪贴板' });
+  const handleCopyPath = async (pathStr) => {
+    try {
+      await copyText(pathStr);
+      addToast?.({ type: 'success', title: '已复制', message: '完整路径已复制到剪贴板' });
+    } catch (e) {
+      addToast?.({ type: 'error', title: '复制失败', message: e.message });
+    }
   };
 
   // 确认删除本地文件
@@ -327,7 +349,7 @@ export default function DownloadModal({
           repoId: parsed.repoId,
           filename: parsed.filename,
           endpoint: selectedMirror,
-          token: hfToken.trim()
+          token: clearToken ? '' : hfToken.trim() || undefined
         });
         setActiveTab('jobs'); // 自动切换到实时下载页查看进度
       }
@@ -345,15 +367,19 @@ export default function DownloadModal({
       repoId: bm.repoId,
       filename: bm.filename,
       endpoint: selectedMirror,
-      token: hfToken.trim()
+      token: clearToken ? '' : hfToken.trim() || undefined
     });
     setActiveTab('jobs'); // 自动跳转至下载进度页
   };
 
-  const handleCopyCommand = (bm) => {
+  const handleCopyCommand = async (bm) => {
     const cmd = `hf download hf://${bm.repoId}/${bm.filename}`;
-    navigator.clipboard.writeText(cmd);
-    addToast?.({ type: 'success', title: '已复制命令', message: cmd });
+    try {
+      await copyText(cmd);
+      addToast?.({ type: 'success', title: '已复制命令', message: cmd });
+    } catch (e) {
+      addToast?.({ type: 'error', title: '复制失败', message: e.message });
+    }
   };
 
   const handleResetDefaultBookmarks = async () => {
@@ -962,11 +988,16 @@ export default function DownloadModal({
                       <input
                         type="password"
                         value={hfToken}
+                        disabled={clearToken}
                         onChange={(e) => setHfToken(e.target.value)}
                         className="input-text"
                         style={{ fontSize: '12px', padding: '6px 8px' }}
-                        placeholder="hf_... (Llama 3 / Gemma 等需授权模型)"
+                        placeholder={config?.hasHfToken ? '留空保留已保存的凭据' : '输入当前镜像的 HF Token'}
                       />
+                      {config?.hasHfToken && <label>
+                        <input type="checkbox" checked={clearToken} onChange={e => setClearToken(e.target.checked)} />
+                        保存时清除 {config.hfTokenOrigin} 的凭据
+                      </label>}
                     </div>
                   </div>
                 </div>
@@ -1794,7 +1825,7 @@ export default function DownloadModal({
                                 <>
                                   <button
                                     type="button"
-                                    onClick={() => onResumeDownload?.(job.id)}
+                                    onClick={() => resumeWithCurrentSettings(job.id)}
                                     className="btn btn-primary"
                                     style={{ fontSize: '11px', padding: '3px 10px', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}
                                     title="利用断点续传继续下载"
@@ -1818,7 +1849,7 @@ export default function DownloadModal({
                                 <>
                                   <button
                                     type="button"
-                                    onClick={() => onResumeDownload?.(job.id)}
+                                    onClick={() => resumeWithCurrentSettings(job.id)}
                                     className="btn btn-secondary"
                                     style={{ fontSize: '11px', padding: '3px 8px', display: 'flex', alignItems: 'center', gap: '4px' }}
                                     title="重试并恢复下载"

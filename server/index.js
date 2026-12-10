@@ -1,12 +1,15 @@
 import express from 'express';
-import cors from 'cors';
+import { registerLauncher, stopRegisteredInstance } from './windowsLauncher.js';
+import { resolveModelParams } from '../src/utils/launchArgs.js';
 import fs from 'fs';
 import path from 'path';
 import http from 'http';
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { llamaManager } from './llamaManager.js';
 import { 
   getLocalModels, 
+  localModelFilename,
   deleteModelFile, 
   openInExplorer, 
   formatBytes,
@@ -24,6 +27,7 @@ import {
   searchForModelsDir 
 } from './configManager.js';
 import { 
+  transaction,
   getAllBookmarks, 
   saveBookmark, 
   deleteBookmark, 
@@ -34,7 +38,8 @@ import {
   deleteUserPreset,
   resetUserPresets,
   saveModelMetadata,
-  getAllModelMetadata
+  getAllModelMetadata,
+  getModelMetadata
 } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -43,8 +48,61 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 5175;
 
-app.use(cors());
+const dashboardHost = '127.0.0.1';
+const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+app.use((req, res, next) => {
+  try {
+    const host = req.get('host');
+    if (!host || /[\s/@?#\\]/.test(host)) throw new Error();
+    const authority = new URL('http://' + host);
+    if (!loopbackHosts.has(authority.hostname)) throw new Error();
+    const origin = req.get('origin');
+    if (origin && origin !== authority.origin) throw new Error();
+    if (req.get('sec-fetch-site') === 'cross-site') throw new Error();
+  } catch {
+    return res.status(403).json({ error: '控制台拒绝此来源' });
+  }
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 app.use(express.json());
+
+const trustedExecutable = process.env.LLAMA_SERVER_EXECUTABLE;
+
+function checkedExecutable(candidate) {
+  const invalid = () => Object.assign(new Error('请选择本机已安装的 llama-server 可执行文件'), { statusCode: 400 });
+  if (typeof candidate !== 'string' || !path.isAbsolute(candidate) || /^[\\/]{2}/.test(candidate)) throw invalid();
+  let real;
+  try {
+    real = fs.realpathSync.native(candidate);
+    const expected = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+    if (path.basename(real).toLowerCase() !== expected || !fs.statSync(real).isFile() ||
+        (trustedExecutable && path.relative(fs.realpathSync.native(trustedExecutable), real) !== '')) throw invalid();
+  } catch { throw invalid(); }
+  return real;
+}
+
+
+const jsonRoute = handler => async (req, res) => {
+  try {
+    await handler(req, res);
+  } catch (err) {
+    if (res.destroyed) return;
+    if (res.headersSent) res.destroy();
+    else res.status(500).json({ success: false, error: err.message });
+  }
+};
+
+function normalizeRequestedContext(params) {
+  if (params == null) return undefined;
+  if (typeof params !== 'object' || Array.isArray(params)) throw Object.assign(new Error('无效的模型参数'), { statusCode: 400 });
+  if (params.ctxSize === undefined) return params;
+  const ctxSize = Number(params.ctxSize);
+  if (!['number', 'string'].includes(typeof params.ctxSize) || !Number.isInteger(ctxSize) || ctxSize < 1 || ctxSize > 10000000) {
+    throw Object.assign(new Error('上下文窗口需为 1 ~ 10,000,000 之间的正整数'), { statusCode: 400 });
+  }
+  return { ...params, ctxSize };
+}
 
 // 确保配置与默认配置目录存在
 if (!fs.existsSync(path.join(__dirname, 'config'))) {
@@ -61,7 +119,7 @@ async function fetchRemoteFileSize(repoId, filename, endpoint = 'https://hf-mirr
   if (!repoId || !filename) return null;
   try {
     const baseEndpoint = (endpoint || 'https://hf-mirror.com').replace(/\/+$/, '');
-    const url = `${baseEndpoint}/${repoId}/resolve/main/${encodeURIComponent(filename)}`;
+    const url = `${baseEndpoint}/${repoId}/resolve/main/${filename.split('/').map(encodeURIComponent).join('/')}`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4000);
     const res = await fetch(url, {
@@ -112,11 +170,23 @@ function syncBookmarksWithSize(bookmarks, modelsPath) {
 
 // ----------------- API 路由 -----------------
 
+function publicConfig({ hfToken, hfTokenOrigin, ...config }) {
+  return { ...config, executablePath: trustedExecutable || config.executablePath, hasHfToken: Boolean(hfToken), hfTokenOrigin: hfTokenOrigin || null };
+}
+
+function downloadToken(config, endpoint, suppliedToken) {
+  if (suppliedToken !== undefined) {
+    if (typeof suppliedToken !== 'string') throw new Error('HF Token 格式错误');
+    return suppliedToken;
+  }
+  return new URL(endpoint).origin === config.hfTokenOrigin ? config.hfToken : '';
+}
+
 // 获取系统配置 (包含 SQLite 个人参数与覆盖状态)
 app.get('/api/config', (req, res) => {
-  const { config, overriddenKeys, isCustomized, initialConfig } = getEffectiveConfig();
+  const { config, overriddenKeys, isCustomized } = getEffectiveConfig();
   // 检查路径有效性
-  const exeExists = fs.existsSync(config.executablePath);
+  const exeExists = fs.existsSync(trustedExecutable || config.executablePath);
   const modelsDirExists = fs.existsSync(config.modelsPath);
 
   const detectedExe = searchForLlamaServer();
@@ -124,7 +194,7 @@ app.get('/api/config', (req, res) => {
 
   res.json({
     success: true,
-    config,
+    config: publicConfig(config),
     isCustomized,
     overriddenKeys,
     detected: {
@@ -141,16 +211,19 @@ app.get('/api/config', (req, res) => {
 // 保存用户个人配置 (写入 SQLite 易变参数，不污染 JSON 初始文件)
 app.post('/api/config', (req, res) => {
   try {
+    if (req.body.executablePath !== undefined && req.body.executablePath !== getEffectiveConfig().config.executablePath) {
+      checkedExecutable(req.body.executablePath);
+    }
     const { config, overriddenKeys, isCustomized } = saveUserConfig(req.body);
     res.json({ 
       success: true, 
       message: '个人配置已成功保存至 SQLite 存储', 
-      config,
+      config: publicConfig(config),
       isCustomized,
       overriddenKeys
     });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(e.statusCode || 400).json({ success: false, error: e.message });
   }
 });
 
@@ -161,7 +234,7 @@ app.post('/api/config/reset', (req, res) => {
     res.json({ 
       success: true, 
       message: '已恢复出厂默认初始化配置 (JSON)', 
-      config 
+      config: publicConfig(config)
     });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
@@ -278,12 +351,12 @@ app.get('/api/config/detect-paths', handleDetectPaths);
 app.post('/api/config/detect-paths', handleDetectPaths);
 
 // 获取本地模型列表
-app.get('/api/models', async (req, res) => {
+app.get('/api/models', jsonRoute(async (req, res) => {
   const { config } = getEffectiveConfig();
   const modelsDir = req.query.dir || config.modelsPath;
   const result = await getLocalModels(modelsDir);
   res.json(result);
-});
+}));
 
 // 删除本地模型
 app.delete('/api/models/:filename', async (req, res) => {
@@ -299,11 +372,14 @@ app.delete('/api/models/:filename', async (req, res) => {
 // 更新模型元数据（隐藏状态、标记失效、别名备注等）
 app.post('/api/models/meta', async (req, res) => {
   try {
-    const { filename, isHidden, isBroken, customName, description, tags } = req.body || {};
+    const { filename, isHidden, isBroken, customName, description, tags, launchParams } = req.body || {};
     if (!filename) {
       return res.status(400).json({ success: false, error: '请指定模型文件名' });
     }
-    saveModelMetadata(filename, { isHidden, isBroken, customName, description, tags });
+    saveModelMetadata(filename, { isHidden, isBroken, customName, description, tags, launchParams });
+    if (launchParams && typeof launchParams === 'object') {
+      llamaManager.markModelParamsUpdated(filename, launchParams);
+    }
     const { config } = getEffectiveConfig();
     const result = await getLocalModels(config.modelsPath);
     res.json({
@@ -361,42 +437,202 @@ app.post('/api/utils/browse-path', async (req, res) => {
   }
 });
 
-// Llama 服务控制
+// Llama 服务控制（支持 Router 多模型网关 & Single 单模型独占）
 app.get('/api/server/status', (req, res) => {
   res.json({ success: true, status: llamaManager.getStatus() });
 });
+
+app.get('/api/server/models', async (req, res) => {
+  try {
+    const models = await llamaManager.syncRouterModels();
+    res.json({ success: true, models, status: llamaManager.getStatus() });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+function persistAcceptedModels(items) {
+  if (!items.length) return;
+  transaction(() => {
+    for (const item of items) {
+      if (item.filename && item.params && typeof item.params === 'object') {
+        saveModelMetadata(item.filename, { launchParams: item.params });
+      }
+    }
+
+    if (items[0]?.filename) {
+      const firstParams = items[0].params;
+      const isSpecialType = Boolean(firstParams?.embeddings || firstParams?.reranking) || /embed|bge|rerank/i.test(items[0].filename);
+      saveUserConfig({
+        activeModel: items[0].filename,
+        ...(firstParams && !isSpecialType ? { launchParams: { ...firstParams, embeddings: false, reranking: false } } : {})
+      });
+    }
+  });
+}
 
 app.post('/api/server/start', async (req, res) => {
   try {
     const { config } = getEffectiveConfig();
     const {
-      executablePath = config.executablePath,
+      mode = config.serverMode || 'router',
+      executablePath = trustedExecutable || config.executablePath,
       modelFilename,
-      params = config.launchParams,
+      modelFilenames = [],
+      routerOnly = false,
+      params: requestedParams,
+      routerConfig = config.routerConfig,
       host = config.defaultHost || '127.0.0.1',
       port = config.defaultPort || 8080
-    } = req.body;
+    } = req.body || {};
+    const executable = checkedExecutable(executablePath);
+    const params = requestedParams == null ? undefined : normalizeRequestedContext(requestedParams);
 
-    if (!modelFilename) {
-      return res.status(400).json({ success: false, error: '请指定要启动的模型文件' });
+    if (mode === 'single') {
+      const targetFile = modelFilename || modelFilenames[0];
+      if (!targetFile) {
+        return res.status(400).json({ success: false, error: '单模型模式下请指定要启动的模型文件' });
+      }
+
+      const modelPath = path.isAbsolute(targetFile)
+        ? targetFile
+        : path.resolve(config.modelsPath, targetFile);
+
+      let baseName;
+      try {
+        baseName = localModelFilename(config.modelsPath, modelPath);
+      } catch (err) {
+        if (!path.isAbsolute(targetFile)) throw err;
+        baseName = path.basename(modelPath);
+      }
+      const result = await llamaManager.startServer({
+        mode: 'single',
+        executablePath: executable,
+        modelPath,
+        modelFilename: baseName,
+        params: resolveModelParams(config.launchParams, params || getModelMetadata(baseName)?.launchParams, baseName),
+        host,
+        port
+      });
+      persistAcceptedModels([{ filename: baseName, params }]);
+      return res.json(result);
     }
 
-    const modelPath = path.isAbsolute(modelFilename) 
-      ? modelFilename 
-      : path.join(config.modelsPath, modelFilename);
+    // Router 多模型网关模式
+    const localResult = await getLocalModels(config.modelsPath);
+    const allModels = localResult.models || [];
 
-    // 记忆当前激活模型与最新启动参数（写入 SQLite 个人易变参数库）
-    saveUserConfig({
-      activeModel: path.basename(modelPath),
-      launchParams: params
-    });
+    const initialList = routerOnly
+      ? []
+      : Array.from(new Set([...(Array.isArray(modelFilenames) ? modelFilenames : []), ...(modelFilename ? [modelFilename] : [])]));
+
+    const initialItems = initialList.map(f => ({ filename: localModelFilename(config.modelsPath, f) }));
+    if (initialItems.some(item => !allModels.some(m => m.filename === item.filename && !m.isBroken))) {
+      return res.status(400).json({ success: false, error: '指定模型不存在或已标记失效' });
+    }
+    const perModelOverrides = {};
+    if (modelFilename && params && !routerOnly) {
+      const filename = localModelFilename(config.modelsPath, modelFilename);
+      perModelOverrides[filename] = params;
+      initialItems.find(item => item.filename === filename).params = params;
+    }
 
     const result = await llamaManager.startServer({
-      executablePath,
-      modelPath,
-      params,
+      mode: 'router',
+      executablePath: executable,
+      models: allModels,
+      initialLoadFilenames: initialItems.map(item => item.filename),
+      perModelOverrides,
+      params: config.launchParams,
+      routerConfig,
       host,
       port
+    });
+
+    persistAcceptedModels(initialItems);
+    res.json(result);
+  } catch (e) {
+    res.status(e.statusCode || 500).json({ success: false, error: e.message });
+  }
+});
+
+// 动态加载单个或多个模型（自动启动网关 / 零中断并行加载 / 改参自动快照恢复）
+app.post('/api/server/models/load', async (req, res) => {
+  try {
+    const { config } = getEffectiveConfig();
+    const {
+      modelFilename,
+      params,
+      models: batchItems,
+      applyNewParams = true,
+      executablePath = trustedExecutable || config.executablePath,
+      host = config.defaultHost || '127.0.0.1',
+      port = config.defaultPort || 8080
+    } = req.body || {};
+
+    let items = [];
+    if (Array.isArray(batchItems) && batchItems.length > 0) {
+      items = batchItems.map(it => (typeof it === 'string' ? { filename: localModelFilename(config.modelsPath, it) } : {
+        filename: localModelFilename(config.modelsPath, it.filename),
+        params: normalizeRequestedContext(it.params)
+      }));
+    } else if (modelFilename) {
+      items = [{ filename: localModelFilename(config.modelsPath, modelFilename), params: normalizeRequestedContext(params) }];
+    }
+
+    if (config.serverMode === 'single' && items.length > 1) {
+      return res.status(400).json({ success: false, error: '单模型模式每次只能加载一个模型' });
+    }
+    if (items.length === 0) {
+      return res.status(400).json({ success: false, error: '请指定要加载的模型' });
+    }
+
+    const localResult = await getLocalModels(config.modelsPath);
+    const allModels = localResult.models || [];
+
+    const result = await llamaManager.loadModels({
+      items,
+      allModels,
+      executablePath: checkedExecutable(executablePath),
+      globalParams: config.launchParams,
+      routerConfig: config.routerConfig,
+      host,
+      port,
+      serverMode: config.serverMode || 'router',
+      applyNewParams
+    });
+    persistAcceptedModels(items);
+    res.json(result);
+  } catch (e) {
+    res.status(e.statusCode || 500).json({ success: false, error: e.message });
+  }
+});
+
+// 卸载部分模型 或 一键暂停全部已加载模型 ({ all: true })
+app.post('/api/server/models/unload', async (req, res) => {
+  try {
+    const { config } = getEffectiveConfig();
+    const {
+      modelFilename,
+      modelFilenames = [],
+      all = false
+    } = req.body || {};
+
+    const filenames = Array.from(new Set([
+      ...(Array.isArray(modelFilenames) ? modelFilenames.map(f => localModelFilename(config.modelsPath, f)) : []),
+      ...(modelFilename ? [localModelFilename(config.modelsPath, modelFilename)] : [])
+    ]));
+
+    const localResult = await getLocalModels(config.modelsPath);
+    const allModels = localResult.models || [];
+
+    const result = await llamaManager.unloadModels({
+      filenames,
+      all: Boolean(all),
+      allModels,
+      executablePath: llamaManager.executablePath,
+      globalParams: config.launchParams,
+      routerConfig: config.routerConfig
     });
 
     res.json(result);
@@ -425,7 +661,7 @@ app.post('/api/server/logs/clear', (req, res) => {
 });
 
 // 收藏模型管理 (SQLite 持久化)
-app.get('/api/bookmarks', async (req, res) => {
+app.get('/api/bookmarks', jsonRoute((req, res) => {
   const { config } = getEffectiveConfig();
   let bookmarks = getAllBookmarks();
   bookmarks = syncBookmarksWithSize(bookmarks, config.modelsPath);
@@ -451,7 +687,7 @@ app.get('/api/bookmarks', async (req, res) => {
   }));
 
   res.json({ success: true, bookmarks });
-});
+}));
 
 app.post('/api/bookmarks', async (req, res) => {
   try {
@@ -530,7 +766,7 @@ app.get('/api/download/jobs', (req, res) => {
   res.json({ success: true, jobs: hfDownloader.getJobs() });
 });
 
-app.post('/api/download/start', (req, res) => {
+app.post('/api/download/start', async (req, res) => {
   try {
     const { config } = getEffectiveConfig();
     const {
@@ -538,15 +774,15 @@ app.post('/api/download/start', (req, res) => {
       filename,
       localDir = config.modelsPath,
       endpoint = config.hfMirror || 'https://hf-mirror.com',
-      token = config.hfToken || ''
+      token: suppliedToken
     } = req.body;
 
-    const job = hfDownloader.startDownload({
+    const job = await hfDownloader.startDownload({
       repoId,
       filename,
       localDir,
       endpoint,
-      token
+      token: downloadToken(config, endpoint, suppliedToken)
     });
 
     res.json({ success: true, job });
@@ -555,10 +791,10 @@ app.post('/api/download/start', (req, res) => {
   }
 });
 
-app.post('/api/download/cancel', (req, res) => {
+app.post('/api/download/cancel', async (req, res) => {
   try {
     const { jobId } = req.body;
-    const result = hfDownloader.cancelDownload(jobId);
+    const result = await hfDownloader.cancelDownload(jobId);
     res.json(result);
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
@@ -566,10 +802,10 @@ app.post('/api/download/cancel', (req, res) => {
 });
 
 // 暂停下载
-app.post('/api/download/pause', (req, res) => {
+app.post('/api/download/pause', async (req, res) => {
   try {
     const { jobId } = req.body;
-    const result = hfDownloader.pauseDownload(jobId);
+    const result = await hfDownloader.pauseDownload(jobId);
     res.json(result);
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
@@ -577,11 +813,11 @@ app.post('/api/download/pause', (req, res) => {
 });
 
 // 恢复 / 继续下载 (断点续传)
-app.post('/api/download/resume', (req, res) => {
+app.post('/api/download/resume', async (req, res) => {
   try {
     const { config } = getEffectiveConfig();
-    const { jobId, endpoint = config.hfMirror, token = config.hfToken } = req.body;
-    const result = hfDownloader.resumeDownload(jobId, endpoint, token);
+    const { jobId, endpoint = config.hfMirror, token } = req.body;
+    const result = await hfDownloader.resumeDownload(jobId, endpoint, downloadToken(config, endpoint, token));
     res.json(result);
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
@@ -589,10 +825,10 @@ app.post('/api/download/resume', (req, res) => {
 });
 
 // 删除任务 (可选是否清除磁盘临时文件)
-app.post('/api/download/delete', (req, res) => {
+app.post('/api/download/delete', async (req, res) => {
   try {
     const { jobId, deleteFile = true } = req.body;
-    const result = hfDownloader.deleteJob(jobId, deleteFile);
+    const result = await hfDownloader.deleteJob(jobId, deleteFile);
     res.json(result);
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
@@ -600,9 +836,9 @@ app.post('/api/download/delete', (req, res) => {
 });
 
 // 全部暂停
-app.post('/api/download/pause-all', (req, res) => {
+app.post('/api/download/pause-all', async (req, res) => {
   try {
-    const result = hfDownloader.pauseAll();
+    const result = await hfDownloader.pauseAll();
     res.json(result);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
@@ -610,9 +846,9 @@ app.post('/api/download/pause-all', (req, res) => {
 });
 
 // 全部恢复
-app.post('/api/download/resume-all', (req, res) => {
+app.post('/api/download/resume-all', async (req, res) => {
   try {
-    const result = hfDownloader.resumeAll();
+    const result = await hfDownloader.resumeAll();
     res.json(result);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
@@ -630,7 +866,7 @@ app.post('/api/download/clear-completed', (req, res) => {
 });
 
 // 简易测试对谈转发 (OpenAI 兼容代理)
-app.post('/api/test-chat', async (req, res) => {
+app.post('/api/test-chat', jsonRoute((req, res) => {
   req.setTimeout(0);
   res.setTimeout(0);
 
@@ -640,9 +876,18 @@ app.post('/api/test-chat', async (req, res) => {
   }
 
   const { host, port } = status;
-  const { messages = [], stream = false, temperature = 0.7, max_tokens = 1024 } = req.body;
+  const connectHost = (!host || host === '0.0.0.0' || host === '::') ? '127.0.0.1' : host;
+  const { model, messages = [], stream = false, temperature = 0.7, max_tokens = 1024 } = req.body || {};
+
+  // Router 模式下确保携带目标 model 别名
+  let targetModel = model;
+  if (!targetModel && status.mode === 'router') {
+    const firstChatLoaded = (status.loadedModels || []).find(m => !m.params?.embeddings && !m.params?.reranking);
+    targetModel = firstChatLoaded?.id || status.loadedModels?.[0]?.id || status.routerModels?.[0]?.id;
+  }
 
   const llamaReqBody = JSON.stringify({
+    ...(targetModel ? { model: targetModel } : {}),
     messages,
     stream,
     temperature,
@@ -650,7 +895,7 @@ app.post('/api/test-chat', async (req, res) => {
   });
 
   const llamaReq = http.request({
-    hostname: host,
+    hostname: connectHost,
     port: port,
     path: '/v1/chat/completions',
     method: 'POST',
@@ -659,34 +904,35 @@ app.post('/api/test-chat', async (req, res) => {
       'Content-Length': Buffer.byteLength(llamaReqBody)
     }
   }, (llamaRes) => {
+    if (res.destroyed) {
+      llamaRes.destroy();
+      return;
+    }
+    llamaRes.on('error', () => res.destroy());
     res.writeHead(llamaRes.statusCode, llamaRes.headers);
     llamaRes.pipe(res);
   });
 
   llamaReq.on('error', (err) => {
+    if (res.destroyed) return;
     if (!res.headersSent) {
       if (err.code === 'ECONNREFUSED') {
         res.status(500).json({ error: `连接 llama-server 失败: 服务未就绪 (http://${host}:${port})` });
       } else {
         res.status(500).json({ error: `连接 llama-server 失败: ${err.message}` });
       }
+    } else if (!res.writableEnded) {
+      res.destroy();
     }
   });
 
   // 客户端断开（用户点击"停止"）时，同步终止对 llama-server 的上游请求，避免 GPU 继续空转生成
-  req.on('close', () => {
-    llamaReq.destroy();
+  res.once('close', () => {
+    if (!res.writableEnded) llamaReq.destroy();
   });
 
-  try {
-    llamaReq.write(llamaReqBody);
-    llamaReq.end();
-  } catch (err) {
-    if (!res.headersSent) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-});
+  llamaReq.end(llamaReqBody);
+}));
 
 // 全局下载完成监听：自动回写更新 SQLite 收藏夹条目的模型体积大小
 hfDownloader.on('download_completed', (job) => {
@@ -715,26 +961,29 @@ app.get('/api/events', (req, res) => {
   });
 
   const sendEvent = (eventType, data) => {
-    res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (!res.destroyed) res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
   // 发送初始状态
   sendEvent('status', llamaManager.getStatus());
 
   const onLog = (log) => sendEvent('log', log);
+  const onLogsCleared = () => sendEvent('logs_cleared', null);
   const onStatusChange = (st) => sendEvent('status', st);
   const onDownloadProgress = (job) => sendEvent('download_progress', job);
   const onDownloadUpdated = (job) => sendEvent('download_updated', job);
 
   llamaManager.on('log', onLog);
+  llamaManager.on('logs_cleared', onLogsCleared);
   llamaManager.on('status_change', onStatusChange);
   hfDownloader.on('download_progress', onDownloadProgress);
   hfDownloader.on('download_started', onDownloadUpdated);
   hfDownloader.on('download_updated', onDownloadUpdated);
   hfDownloader.on('download_completed', onDownloadUpdated);
 
-  req.on('close', () => {
+  res.once('close', () => {
     llamaManager.off('log', onLog);
+    llamaManager.off('logs_cleared', onLogsCleared);
     llamaManager.off('status_change', onStatusChange);
     hfDownloader.off('download_progress', onDownloadProgress);
     hfDownloader.off('download_started', onDownloadUpdated);
@@ -798,31 +1047,53 @@ if (isDev) {
   });
 }
 
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`====================================================`);
-  if (isDev) {
-    console.log(`  🦙 Llama.cpp 后端 API 调试服务已启动 (开发模式)`);
-    console.log(`  🚀 运行进程 PID: ${process.pid}`);
-    console.log(`  🌐 后端 API 端口: http://127.0.0.1:${PORT}`);
-    console.log(`  👉 请在浏览器访问前端 Vite 开发页面: http://localhost:5173`);
-  } else {
-    console.log(`  🦙 Llama.cpp 管理控制台已启动 (生产部署 / 独立运行测试)`);
-    console.log(`  🚀 运行进程 PID: ${process.pid}`);
-    console.log(`  🌐 本地访问地址: http://127.0.0.1:${PORT}`);
-    console.log(`  🌐 本地 IPv6/域名: http://localhost:${PORT}`);
+const registrationDir = path.join(__dirname, 'config');
+let closeRegistration;
+export const server = app.listen(PORT, dashboardHost);
+server.once('listening', () => {
+  if (process.platform === 'win32') {
+    closeRegistration = registerLauncher(registrationDir, dashboardHost, server.address().port, shutdown);
   }
-  console.log(`====================================================`);
+  if (!isDev) console.log(`控制台已启动 http://127.0.0.1:${server.address().port}`);
+  if (process.platform === 'win32' && process.env.LLAMA_OPEN_BROWSER === '1') {
+    const browser = spawn('explorer.exe', [`http://127.0.0.1:${server.address().port}`], { stdio: 'ignore' });
+    browser.once('error', err => console.error('打开浏览器失败:', err.message));
+    browser.unref();
+  }
 });
 
-server.on('error', (err) => {
+let shuttingDown = false;
+export async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  closeRegistration?.();
+  server.close();
+  server.closeAllConnections();
+  const results = await Promise.allSettled([llamaManager.stopServer(), hfDownloader.shutdown()]);
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      console.error('停止子进程失败:', result.reason);
+      process.exitCode = 1;
+    }
+  }
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+let handoffAttempted = false;
+server.on('error', async (err) => {
   if (err.code === 'EADDRINUSE') {
-    console.log(`\n[INFO] 端口 ${PORT} 正在等待系统释放，1 秒后自动重试绑定...`);
-    setTimeout(() => {
-      server.close(() => {
-        server.listen(PORT, '0.0.0.0');
-      });
-    }, 1000);
+    if (!handoffAttempted && process.platform === 'win32' && process.env.LLAMA_RESTART_INSTANCE === '1') {
+      handoffAttempted = true;
+      if (await stopRegisteredInstance(registrationDir, dashboardHost, PORT)) {
+        if (!shuttingDown) server.listen(PORT, dashboardHost);
+        return;
+      }
+    }
+    console.error('控制台端口 ' + PORT + ' 已被占用。若原控制台仍在运行，可继续使用，或在原窗口按 Ctrl+C 正常关闭后重试。');
   } else {
     console.error('Server error:', err);
   }
+  process.exitCode = 1;
 });

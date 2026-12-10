@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { resolveModelParams } from '../utils/launchArgs.js';
+import { copyText } from '../utils/clipboard.js';
 import { 
   Play, 
   Square, 
@@ -31,7 +33,10 @@ import {
   Tag,
   Eye,
   EyeOff,
-  AlertTriangle
+  AlertTriangle,
+  Pause,
+  Save,
+  X
 } from 'lucide-react';
 import LogViewer from './LogViewer.jsx';
 import ChatPlayground from './ChatPlayground.jsx';
@@ -184,7 +189,11 @@ export default function HomeView({
   onStartServer,
   onStopServer,
   onRestartServer,
+  onLoadModels,
+  onUnloadModels,
+  onUpdateModelMeta,
   onClearLogs,
+  presetResetVersion,
   addToast,
   onNavigateToModels,
   onDownloadClick
@@ -193,6 +202,16 @@ export default function HomeView({
   const isStarting = serverStatus?.status === 'STARTING';
   const isStopping = serverStatus?.status === 'STOPPING';
   const isBusy = isStarting || isStopping;
+  const [actionBusy, setActionBusy] = useState(false);
+
+  // 判断当前是否为 Router 多模型网关模式
+  const isRouterMode = (isRunning || isStarting)
+    ? serverStatus?.mode !== 'single'
+    : (config?.serverMode || 'router') !== 'single';
+
+  const modelsMax = (isRunning && serverStatus?.routerConfig?.modelsMax !== undefined)
+    ? serverStatus.routerConfig.modelsMax
+    : (config?.routerConfig?.modelsMax ?? 5);
 
   // 本地每秒计时，基于后端返回的 startTime 实时计算运行时长（后端仅在状态变化时推送，不会持续更新 uptime）
   const [now, setNow] = useState(() => Date.now());
@@ -208,12 +227,17 @@ export default function HomeView({
     : (serverStatus?.uptime || 0);
 
   // 选中的模型
-  const [selectedModel, setSelectedModel] = useState(config?.activeModel || (models[0]?.filename || ''));
+  const [modelSelection, setSelectedModel] = useState(config?.activeModel || '');
+  const initialModel = !modelSelection && models.find(m => m.filename === config?.activeModel);
+  const selectedModel = models.some(m => m.filename === modelSelection) ? modelSelection
+    : (initialModel || models[0])?.filename || '';
   const [modelSearch, setModelSearch] = useState('');
 
   // 预设方案列表 (系统预设 + 用户自定义预设)
-  const [presetList, setPresetList] = useState(() => (config?.presets && config.presets.length > 0) ? config.presets : DEFAULT_PRESETS);
-  const [selectedPresetId, setSelectedPresetId] = useState('daily_8k');
+  const [presetResult, setPresetResult] = useState(null);
+  const [presetRevision, setPresetRevision] = useState(0);
+  const presetList = presetResult?.model === selectedModel ? presetResult.presets : DEFAULT_PRESETS;
+  const [presetByModel, setPresetByModel] = useState({});
 
   // 预设弹窗、删除弹窗与重置管理弹窗
   const [isPresetModalOpen, setIsPresetModalOpen] = useState(false);
@@ -226,45 +250,47 @@ export default function HomeView({
   const [ctxFilter, setCtxFilter] = useState('all');
   const [vramFilter, setVramFilter] = useState('all');
 
-  // 当前细化参数
-  const [params, setParams] = useState({
-    nGpuLayers: 99,
-    ctxSize: 8000,
-    batchSize: 2048,
-    threads: 8,
-    parallel: 1,
-    flashAttn: false,
-    cacheTypeK: 'f16',
-    cacheTypeV: 'f16',
-    mcpProxy: false,
-    embeddings: false,
-    extraArgs: ''
-  });
+  // 当前细化参数与每模型独立草稿记忆字典
+  const [draftParamsByModel, setDraftParamsByModel] = useState({});
+  const [checkedModels, setCheckedModels] = useState([]);
+
+  // 根据模型解析其默认/历史专属参数（自动区分 Embedding 与 Rerank，且不被全局 launchParams 污染）
+  const resolveParamsForModel = useCallback((filename, modelsSource = models) => {
+    const modelObj = modelsSource.find(m => m.filename === filename);
+    return resolveModelParams(config?.launchParams, modelObj?.launchParams, filename);
+  }, [models, config?.launchParams]);
+
+  const getParamsForModel = useCallback(filename => Object.hasOwn(draftParamsByModel, filename)
+    ? draftParamsByModel[filename] : resolveParamsForModel(filename), [draftParamsByModel, resolveParamsForModel]);
+  const params = useMemo(() => getParamsForModel(selectedModel), [getParamsForModel, selectedModel]);
+
+  const hasDraft = Object.hasOwn(draftParamsByModel, selectedModel);
+  const selectedPresetId = hasDraft ? presetByModel[selectedModel] : null;
+  const appliedPreset = presetList.find(p => p.id === selectedPresetId);
+  const parameterSource = appliedPreset ? '已套用「' + appliedPreset.name + '」'
+    : hasDraft ? '自定义参数'
+    : models.find(m => m.filename === selectedModel)?.launchParams ? '模型记忆参数' : '继承全局参数，按模型推断类型';
+
+  // 包装 setParams：同步更新当前焦点模型的独立草稿参数
+  const setParams = useCallback((nextOrUpdater, presetId = null) => {
+    setPresetByModel(map => ({ ...map, [selectedModel]: presetId }));
+    setDraftParamsByModel(map => {
+      const previous = Object.hasOwn(map, selectedModel) ? map[selectedModel] : resolveParamsForModel(selectedModel);
+      const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(previous) : nextOrUpdater;
+      return { ...map, [selectedModel]: next };
+    });
+  }, [selectedModel, resolveParamsForModel]);
 
   // 动态根据当前选中的模型从后端加载最新有效预设
-  const loadPresets = useCallback(async (modelName) => {
-    try {
-      const res = await api.getPresets(modelName);
-      if (res.success && Array.isArray(res.presets) && res.presets.length > 0) {
-        setPresetList(res.presets);
+  useEffect(() => {
+    let active = true;
+    api.getPresets(selectedModel).then(res => {
+      if (active && res.success && Array.isArray(res.presets)) {
+        setPresetResult({ model: selectedModel, presets: res.presets });
       }
-    } catch (e) {
-      console.warn('获取预设方案列表失败:', e);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (selectedModel) {
-      loadPresets(selectedModel);
-    }
-  }, [selectedModel, loadPresets]);
-
-  // 同步 config 中的预设
-  useEffect(() => {
-    if (config?.presets && config.presets.length > 0) {
-      setPresetList(config.presets);
-    }
-  }, [config]);
+    }).catch(e => console.warn('获取预设方案列表失败:', e));
+    return () => { active = false; };
+  }, [selectedModel, config?.hideOfficialPresets, presetRevision, presetResetVersion]);
 
   // 获取当前选中的模型对象
   const currentModelObj = useMemo(() => {
@@ -293,6 +319,8 @@ export default function HomeView({
       (m.quant && m.quant.toLowerCase().includes(q))
     );
   }, [models, modelSearch, showHiddenModels]);
+  const selectableModels = filteredModels.filter(m => !m.isBroken).map(m => m.filename);
+  const allVisibleModelsChecked = selectableModels.length > 0 && selectableModels.every(name => checkedModels.includes(name));
 
   // 根据 范围分类 / CTX / 显存范围 进行三重过滤
   const filteredPresets = useMemo(() => {
@@ -348,8 +376,124 @@ export default function HomeView({
     });
   }, [currentModelObj, params]);
 
+  // Router 模式下所有模型的运行状态映射表
+  const routerModelsMap = useMemo(() => {
+    const map = new Map();
+    const list = serverStatus?.routerModels || [];
+    for (const rm of list) {
+      if (rm?.filename) {
+        map.set(rm.filename, rm);
+      }
+    }
+    return map;
+  }, [serverStatus?.routerModels]);
+
+  // 获取任意模型的实时运行状态: 'unloaded' | 'loading' | 'loaded' | 'failed'
+  const getModelRuntimeStatus = useCallback((filename) => {
+    if (!isRunning || !filename) return 'unloaded';
+    if (!isRouterMode) {
+      return serverStatus?.activeModel === filename ? 'loaded' : 'unloaded';
+    }
+    return routerModelsMap.get(filename)?.status || 'unloaded';
+  }, [isRunning, isRouterMode, serverStatus?.activeModel, routerModelsMap]);
+
+  const selectedModelStatus = useMemo(
+    () => getModelRuntimeStatus(selectedModel),
+    [getModelRuntimeStatus, selectedModel]
+  );
+
+  // 当前所有已加载 / 正在加载的模型列表及总显存预估
+  const activeRouterModels = useMemo(() => {
+    if (!isRunning) return [];
+    if (!isRouterMode) {
+      if (!serverStatus?.activeModel) return [];
+      return [{
+        id: serverStatus.activeModel.replace(/\.gguf$/i, ''),
+        filename: serverStatus.activeModel,
+        status: 'loaded',
+        params: serverStatus.currentParams || params
+      }];
+    }
+    return (serverStatus?.routerModels || []).filter(m => m.status === 'loaded' || m.status === 'loading');
+  }, [isRunning, isRouterMode, serverStatus, params]);
+
+  const loadedCount = useMemo(
+    () => activeRouterModels.filter(m => m.status === 'loaded').length,
+    [activeRouterModels]
+  );
+
+  const runningModelsTotalVram = useMemo(() => {
+    let sum = 0;
+    for (const item of activeRouterModels) {
+      const mObj = models.find(m => m.filename === item.filename);
+      const p = item.params || getParamsForModel(item.filename);
+      const est = estimateFullContextVram({
+        modelSizeBytes: mObj?.sizeBytes || 0,
+        modelFilename: item.filename,
+        ...p
+      });
+      sum += est.totalVramNumber || 0;
+    }
+    return sum;
+  }, [activeRouterModels, models, getParamsForModel]);
+
+  // 勾选模型的合计预估显存
+  const checkedModelsTotalVram = useMemo(() => {
+    let sum = 0;
+    for (const fname of checkedModels) {
+      const mObj = models.find(m => m.filename === fname);
+      if (!mObj) continue;
+      const p = getParamsForModel(fname);
+      const est = estimateFullContextVram({
+        modelSizeBytes: mObj.sizeBytes || 0,
+        modelFilename: fname,
+        ...p
+      });
+      sum += est.totalVramNumber || 0;
+    }
+    return sum;
+  }, [checkedModels, models, getParamsForModel]);
+
+  // 检测已加载的当前焦点模型是否被用户修改了启动参数（需要热重载生效）
+  const isSelectedModelParamsDirty = useMemo(() => {
+    if (!isRouterMode || selectedModelStatus !== 'loaded') return false;
+    const applied = routerModelsMap.get(selectedModel)?.params;
+    if (!applied) return false;
+    return (
+      Number(applied.nGpuLayers) !== Number(params.nGpuLayers) ||
+      Number(applied.ctxSize) !== Number(params.ctxSize) ||
+      Number(applied.batchSize ?? 2048) !== Number(params.batchSize ?? 2048) ||
+      Number(applied.threads ?? 8) !== Number(params.threads ?? 8) ||
+      Number(applied.parallel ?? 1) !== Number(params.parallel ?? 1) ||
+      Boolean(applied.flashAttn) !== Boolean(params.flashAttn) ||
+      (applied.cacheTypeK || 'f16') !== (params.cacheTypeK || 'f16') ||
+      (applied.cacheTypeV || 'f16') !== (params.cacheTypeV || 'f16') ||
+      Boolean(applied.mcpProxy) !== Boolean(params.mcpProxy) ||
+      Boolean(applied.embeddings) !== Boolean(params.embeddings) ||
+      Boolean(applied.reranking) !== Boolean(params.reranking) ||
+      (applied.extraArgs || '').trim() !== (params.extraArgs || '').trim()
+    );
+  }, [isRouterMode, selectedModelStatus, routerModelsMap, selectedModel, params]);
+
+  // 参数面板锁定条件：仅在传统单模型运行中，或当前焦点模型正处于 loading 过程中才锁定
+  const isParamLocked = (!isRouterMode && isRunning) || selectedModelStatus === 'loading';
+
   // 顶部面板抽屉展开状态：null (收起), 'logs' (实时终端), 'chat' (推断对话)
   const [topDrawer, setTopDrawer] = useState(null);
+
+  const logGroups = useMemo(() => {
+    const groups = new Map([[null, []]]);
+    for (const entry of logs) {
+      if (entry.run !== serverStatus?.startTime) continue;
+      const id = entry.modelId || null;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(entry);
+    }
+    return groups;
+  }, [logs, serverStatus?.startTime]);
+  const [selectedLogId, setSelectedLogId] = useState('');
+  const modelLogIds = [...logGroups.keys()].filter(id => id !== null);
+  const activeLogId = logGroups.has(selectedLogId) ? selectedLogId : modelLogIds[0];
 
   // 当服务状态变为 STARTING 或 RUNNING 时，自动展开终端日志
   useEffect(() => {
@@ -358,27 +502,23 @@ export default function HomeView({
     }
   }, [isRunning, isStarting]);
 
-  // 同步 config 变更
   useEffect(() => {
-    if (config?.activeModel && !selectedModel) {
-      setSelectedModel(config.activeModel);
-    }
-    if (config?.launchParams) {
-      setParams(prev => ({ ...prev, ...config.launchParams }));
-    }
-  }, [config]);
+    setSelectedModel(selectedModel);
+    setCheckedModels(prev => prev.filter(f => models.some(m => m.filename === f && !m.isBroken)));
+    setDraftParamsByModel(prev => {
+      const remaining = Object.entries(prev).filter(([filename]) => !filename || models.some(m => m.filename === filename));
+      return remaining.length === Object.keys(prev).length ? prev : Object.fromEntries(remaining);
+    });
+  }, [models, selectedModel]);
 
-  // 当 models 列表首次加载且 selectedModel 为空时赋初值
-  useEffect(() => {
-    if (models.length > 0 && !selectedModel) {
-      setSelectedModel(models[0].filename);
-    }
-  }, [models]);
-
-  // 选择预设方案
+  // 选择预设方案（若预设未显式指定 embeddings/reranking，则保留当前模型的类型勾选）
   const handleApplyPreset = (preset) => {
-    setSelectedPresetId(preset.id);
-    setParams({ ...preset.params });
+    setParams((prev) => ({
+      ...prev,
+      ...preset.params,
+      embeddings: preset.params?.embeddings !== undefined ? Boolean(preset.params.embeddings) : Boolean(prev.embeddings),
+      reranking: preset.params?.reranking !== undefined ? Boolean(preset.params.reranking) : Boolean(prev.reranking)
+    }), preset.id);
   };
 
   // 保存自定义方案 (新建或更新)
@@ -386,10 +526,9 @@ export default function HomeView({
     try {
       const res = await api.savePreset(presetPayload, selectedModel);
       if (res.success) {
-        setPresetList(res.presets);
+        setPresetRevision(revision => revision + 1);
         if (res.preset) {
-          setSelectedPresetId(res.preset.id);
-          setParams({ ...res.preset.params });
+          handleApplyPreset(res.preset);
         }
         addToast?.({
           type: 'success',
@@ -408,13 +547,7 @@ export default function HomeView({
     try {
       const res = await api.deletePreset(presetToDelete.id, selectedModel);
       if (res.success) {
-        setPresetList(res.presets);
-        if (selectedPresetId === presetToDelete.id) {
-          setSelectedPresetId(res.presets[0]?.id || 'daily_8k');
-          if (res.presets[0]?.params) {
-            setParams({ ...res.presets[0].params });
-          }
-        }
+        setPresetRevision(revision => revision + 1);
         addToast?.({
           type: 'info',
           title: '已删除预设',
@@ -438,12 +571,7 @@ export default function HomeView({
       }, selectedModel);
 
       if (res.success) {
-        setPresetList(res.presets);
-        const firstPreset = res.presets[0];
-        setSelectedPresetId(firstPreset?.id || 'daily_8k');
-        if (firstPreset?.params) {
-          setParams({ ...firstPreset.params });
-        }
+        setPresetRevision(revision => revision + 1);
         
         const deletedCount = deleteCustomIds?.length || 0;
         const msg = deletedCount > 0 || resetAllCustom
@@ -491,7 +619,6 @@ export default function HomeView({
 
   // 激活新建自定义方案模式 (载入默认参数并在预设栏高亮选中新建框)
   const handleSelectNewCustom = () => {
-    setSelectedPresetId('__new_custom__');
     setParams({
       nGpuLayers: 99,
       ctxSize: 8000,
@@ -504,34 +631,176 @@ export default function HomeView({
       mcpProxy: false,
       embeddings: false,
       extraArgs: ''
-    });
+    }, '__new_custom__');
   };
 
-  const handleStart = () => {
+  const normalizeLoadParams = (launchParams, filename) => {
+    const ctxSize = Number(launchParams.ctxSize);
+    if (Number.isInteger(ctxSize) && ctxSize >= 1 && ctxSize <= 10000000) {
+      return { ...launchParams, ctxSize };
+    }
+    addToast?.({
+      type: 'warning', title: '上下文窗口无效',
+      message: `${filename} 的上下文窗口需为 1 ~ 10,000,000 之间的正整数`
+    });
+    return null;
+  };
+
+  const handleStart = async () => {
     if (!selectedModel) {
       addToast?.({ type: 'warning', title: '请选择模型', message: '请先在左侧选择一个 GGUF 模型文件' });
       return;
     }
-    const ctx = parseInt(params.ctxSize, 10);
-    if (!Number.isInteger(ctx) || ctx < 1 || ctx > 10000000) {
-      addToast?.({ type: 'warning', title: '上下文窗口无效', message: '上下文窗口需为 1 ~ 10,000,000 之间的正整数' });
+    const normalized = normalizeLoadParams(params, selectedModel);
+    if (!normalized) return;
+    if (isRouterMode && onLoadModels) {
+      setActionBusy(true);
+      try {
+        await onLoadModels({
+          modelFilename: selectedModel,
+          params: Object.hasOwn(draftParamsByModel, selectedModel) ? normalized : undefined,
+          applyNewParams: true
+        });
+      } catch {
+        // App 已显示加载错误。
+      } finally {
+        setActionBusy(false);
+      }
       return;
     }
+
     onStartServer({
+      mode: 'single',
       modelFilename: selectedModel,
-      params: { ...params, ctxSize: ctx }
+      params: Object.hasOwn(draftParamsByModel, selectedModel) ? normalized : undefined
     });
   };
 
-  const copyEndpoint = () => {
-    const ep = serverStatus?.endpoint || `http://${config.defaultHost}:${config.defaultPort}`;
-    navigator.clipboard.writeText(ep);
-    addToast?.({ type: 'success', title: '已复制', message: `API 接口地址已复制: ${ep}` });
+  // 仅启动 Router 网关至空载待命模式
+  const handleStartRouterStandby = () => {
+    onStartServer({
+      mode: 'router',
+      routerOnly: true
+    });
+  };
+
+  // 一键暂停全部已加载模型（释放全部显存，保持网关待命）
+  const handlePauseAllModels = async () => {
+    if (!onUnloadModels) return;
+    setActionBusy(true);
+    try {
+      await onUnloadModels({ all: true });
+    } catch {
+      // App 已显示卸载错误。
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // 卡片快捷单模型加载 / 卸载
+  const handleQuickLoadModel = async (filename, e) => {
+    e?.stopPropagation();
+    if (!onLoadModels) return;
+    const p = normalizeLoadParams(getParamsForModel(filename), filename);
+    if (!p) return;
+    setActionBusy(true);
+    try {
+      await onLoadModels({
+        modelFilename: filename,
+        params: Object.hasOwn(draftParamsByModel, filename) ? p : undefined,
+        applyNewParams: true
+      });
+    } catch {
+      // App 已显示加载错误。
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleQuickUnloadModel = async (filename, e) => {
+    e?.stopPropagation();
+    if (!onUnloadModels) return;
+    setActionBusy(true);
+    try {
+      await onUnloadModels({ modelFilename: filename });
+    } catch {
+      // App 已显示卸载错误。
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // 切换模型多选勾选框
+  const toggleCheckModel = (filename, e) => {
+    e?.stopPropagation();
+    setCheckedModels(prev =>
+      prev.includes(filename) ? prev.filter(f => f !== filename) : [...prev, filename]
+    );
+  };
+
+  // 批量加载已勾选模型
+  const handleBatchLoadChecked = async () => {
+    if (checkedModels.length === 0 || !onLoadModels) return;
+    const items = [];
+    for (const filename of checkedModels) {
+      const launchParams = normalizeLoadParams(getParamsForModel(filename), filename);
+      if (!launchParams) return;
+      items.push({ filename, params: Object.hasOwn(draftParamsByModel, filename) ? launchParams : undefined });
+    }
+    setActionBusy(true);
+    try {
+      await onLoadModels({ models: items, applyNewParams: true });
+    } catch {
+      // App 已显示加载错误。
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // 批量卸载已勾选中的运行模型
+  const handleBatchUnloadChecked = async () => {
+    if (checkedModels.length === 0 || !onUnloadModels) return;
+    const activeChecked = checkedModels.filter(f => {
+      const st = getModelRuntimeStatus(f);
+      return st === 'loaded' || st === 'loading';
+    });
+    if (activeChecked.length === 0) return;
+    setActionBusy(true);
+    try {
+      await onUnloadModels({ modelFilenames: activeChecked });
+    } catch {
+      // App 已显示卸载错误。
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // 单独保存当前焦点模型的专属启动参数到 SQLite（方便预先配好多个模型再批量启动）
+  const handleSaveModelExclusiveParams = async () => {
+    if (!selectedModel || !onUpdateModelMeta) return;
+    const cleanParams = normalizeLoadParams(params, selectedModel);
+    if (!cleanParams) return;
+    await onUpdateModelMeta({
+      filename: selectedModel,
+      launchParams: cleanParams
+    });
+  };
+
+  const safeConnectHost = (h) => (!h || h === '0.0.0.0' || h === '::') ? '127.0.0.1' : h;
+
+  const copyEndpoint = async () => {
+    const ep = serverStatus?.endpoint || `http://${safeConnectHost(config.defaultHost)}:${config.defaultPort}`;
+    try {
+      await copyText(ep);
+      addToast?.({ type: 'success', title: '已复制', message: `API 接口地址已复制: ${ep}` });
+    } catch (e) {
+      addToast?.({ type: 'error', title: '复制失败', message: e.message });
+    }
   };
 
   // 1. 清空该监听端点的缓存（黑字按钮，直接执行）
   const handleClearCache = async () => {
-    const ep = serverStatus?.endpoint || `http://${serverStatus?.host || config?.defaultHost || '127.0.0.1'}:${serverStatus?.port || config?.defaultPort || 8080}`;
+    const ep = serverStatus?.endpoint || `http://${safeConnectHost(serverStatus?.host || config?.defaultHost)}:${serverStatus?.port || config?.defaultPort || 8080}`;
     
     // 清理 SessionStorage
     try {
@@ -574,7 +843,7 @@ export default function HomeView({
 
   // 2. 清空该监听端点的数据（红字按钮，带二次确认提醒）
   const handleClearData = async () => {
-    const ep = serverStatus?.endpoint || `http://${serverStatus?.host || config?.defaultHost || '127.0.0.1'}:${serverStatus?.port || config?.defaultPort || 8080}`;
+    const ep = serverStatus?.endpoint || `http://${safeConnectHost(serverStatus?.host || config?.defaultHost)}:${serverStatus?.port || config?.defaultPort || 8080}`;
     
     const confirmed = window.confirm(
       `【清空数据确认】\n\n确定要彻底清空监听端点 (${ep}) 的所有本地数据吗？\n\n此操作将清空：\n• 浏览器本地存储 (LocalStorage / SessionStorage / IndexedDB)\n• 当前运行终端日志\n• Llama.cpp 上下文与槽位数据\n\n（你的系统基础设置与模型文件不会受影响）`
@@ -622,7 +891,7 @@ export default function HomeView({
 
     // 清空日志
     try {
-      onClearLogs?.();
+      await onClearLogs?.();
     } catch (e) {
       console.warn('Clear logs failed:', e);
     }
@@ -680,13 +949,29 @@ export default function HomeView({
             </div>
 
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0 }}>
-                  {isRunning ? 'Llama.cpp 服务运行中' : isStarting ? '服务启动中...' : isStopping ? '服务停止中...' : '服务已停止'}
+                  {isRunning
+                    ? (isRouterMode ? 'Llama.cpp 多模型路由网关运行中' : 'Llama.cpp 服务运行中')
+                    : isStarting
+                    ? '服务启动中...'
+                    : isStopping
+                    ? '服务停止中...'
+                    : '服务已停止'}
                 </h2>
                 {isRunning && <span className="badge badge-emerald">HEALTHY</span>}
                 {isStarting && <span className="badge badge-amber">LOADING</span>}
+                <span className="badge badge-purple" title={isRouterMode ? '单端口动态多模型路由网关模式' : '传统单模型独占模式'}>
+                  {isRouterMode
+                    ? `ROUTER · ${loadedCount}/${modelsMax === 0 ? '∞' : modelsMax} 已加载`
+                    : 'SINGLE 单模型'}
+                </span>
                 <span className="badge badge-primary">CUDA 13.3</span>
+                {isRunning && runningModelsTotalVram > 0 && (
+                  <span className="badge badge-neutral" title="当前所有驻留/加载中模型的满上下文总显存预估">
+                    显存占用 ~{runningModelsTotalVram.toFixed(1)} GB
+                  </span>
+                )}
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '6px', fontSize: '13px', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
@@ -819,20 +1104,56 @@ export default function HomeView({
             )}
 
             {!isRunning ? (
-              <button
-                onClick={handleStart}
-                disabled={isBusy || models.length === 0}
-                className="btn btn-primary"
-                style={{ padding: '8px 20px', fontSize: '14px', fontWeight: 700 }}
-              >
-                <Play size={16} />
-                {isStarting ? '启动中...' : '启动 Llama 服务'}
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {isRouterMode && (
+                  <button
+                    onClick={handleStartRouterStandby}
+                    disabled={isBusy || actionBusy || models.length === 0}
+                    className="btn btn-secondary"
+                    style={{ padding: '7px 13px', fontSize: '12.5px', fontWeight: 600 }}
+                    title="启动 8080 路由网关但不预先占用显存，之后可随时勾选多个模型开启或由外部请求自动按需加载"
+                  >
+                    <Globe size={14} />
+                    仅启动网关待命
+                  </button>
+                )}
+                <button
+                  onClick={isRouterMode && checkedModels.length > 1 ? handleBatchLoadChecked : handleStart}
+                  disabled={isBusy || actionBusy || models.length === 0}
+                  className="btn btn-primary"
+                  style={{ padding: '8px 18px', fontSize: '13.5px', fontWeight: 700 }}
+                >
+                  <Play size={16} />
+                  {isStarting
+                    ? '启动中...'
+                    : (isRouterMode && checkedModels.length > 1
+                        ? `启动并加载已选 (${checkedModels.length})`
+                        : '启动 Llama 服务')}
+                </button>
+              </div>
             ) : (
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {isRouterMode && activeRouterModels.length > 0 && (
+                  <button
+                    onClick={handlePauseAllModels}
+                    disabled={isBusy || actionBusy}
+                    className="btn btn-secondary"
+                    style={{
+                      fontSize: '13px',
+                      padding: '6px 12px',
+                      color: 'var(--c-amber)',
+                      borderColor: 'rgba(245, 158, 11, 0.45)',
+                      background: 'rgba(245, 158, 11, 0.08)'
+                    }}
+                    title="卸载全部已加载模型释放 100% 显存，保持网关待命，方便重新多选开启其他多个模型"
+                  >
+                    <Pause size={14} />
+                    暂停全部模型 ({activeRouterModels.length})
+                  </button>
+                )}
                 <button
                   onClick={onRestartServer}
-                  disabled={isBusy}
+                  disabled={isBusy || actionBusy}
                   className="btn btn-secondary"
                   style={{ fontSize: '13px', padding: '6px 12px' }}
                   title="重启服务"
@@ -842,7 +1163,7 @@ export default function HomeView({
                 </button>
                 <button
                   onClick={onStopServer}
-                  disabled={isBusy}
+                  disabled={isBusy || actionBusy}
                   className="btn btn-danger"
                   style={{ padding: '6px 16px', fontSize: '13px' }}
                 >
@@ -853,30 +1174,6 @@ export default function HomeView({
             )}
           </div>
         </div>
-
-        {/* 活跃模型信息条 */}
-        {isRunning && serverStatus?.activeModel && (
-          <div style={{
-            marginTop: '16px',
-            padding: '10px 16px',
-            borderRadius: '8px',
-            background: 'var(--bg-subtle)',
-            border: '1px solid var(--border-color)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '13px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Zap size={16} style={{ color: 'var(--primary)' }} />
-              <span>当前加载模型: <strong style={{ color: 'var(--primary)' }}>{serverStatus.activeModel}</strong></span>
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <span className="badge badge-purple">GPU Layers: {serverStatus.currentParams?.nGpuLayers ?? '99'}</span>
-              <span className="badge badge-primary">Context: {serverStatus.currentParams?.ctxSize ?? '8000'}</span>
-            </div>
-          </div>
-        )}
 
         {/* 展开的抽屉面板：实时终端 或 推断对话（始终挂载，收起时仅隐藏，防止对话状态与生成请求丢失） */}
         <div style={{
@@ -924,10 +1221,25 @@ export default function HomeView({
 
             {/* 两个面板均保持挂载，仅通过显隐切换，避免切走时对话状态丢失、生成中的请求无法停止 */}
             <div style={{ display: topDrawer === 'logs' ? 'block' : 'none' }}>
-              <LogViewer logs={logs} onClear={onClearLogs} addToast={addToast} />
+              {isRouterMode ? <div style={{
+                display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 440px), 1fr))', gap: 12
+              }}>
+                <LogViewer title="网关日志" logs={logGroups.get(null)} addToast={addToast} onClear={onClearLogs} />
+                <LogViewer title={activeLogId ? (
+                  <select aria-label="切换模型日志" className="input-text" value={activeLogId}
+                    onChange={event => setSelectedLogId(event.target.value)}>
+                    {modelLogIds.map(id => <option key={id} value={id}>{id}</option>)}
+                  </select>
+                ) : '模型日志'} logs={logGroups.get(activeLogId) || []} addToast={addToast} />
+              </div> : <LogViewer logs={logs} onClear={onClearLogs} addToast={addToast} />}
             </div>
             <div style={{ display: topDrawer === 'chat' ? 'block' : 'none' }}>
-              <ChatPlayground serverStatus={serverStatus} addToast={addToast} />
+              <ChatPlayground
+                serverStatus={serverStatus}
+                models={models}
+                selectedModel={selectedModel}
+                addToast={addToast}
+              />
             </div>
           </div>
       </div>
@@ -1023,6 +1335,54 @@ export default function HomeView({
             </div>
           )}
 
+          {/* 多选快捷工具条（Router 模式下显示，支持批量勾选开关多个模型） */}
+          {isRouterMode && filteredModels.length > 0 && (
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '10.5px',
+              color: 'var(--text-dim)',
+              padding: '2px 4px'
+            }}>
+              <span>可勾选多个模型批量开启/卸载</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  disabled={selectableModels.length === 0}
+                  onClick={() => setCheckedModels(allVisibleModelsChecked ? [] : selectableModels)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--primary)',
+                    cursor: 'pointer',
+                    fontSize: '10.5px',
+                    padding: 0,
+                    fontWeight: 600
+                  }}
+                >
+                  {allVisibleModelsChecked ? '取消全选' : '全选可见'}
+                </button>
+                {checkedModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCheckedModels([])}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      fontSize: '10.5px',
+                      padding: 0
+                    }}
+                  >
+                    清空({checkedModels.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* 模型卡片垂直列表 */}
           <div style={{
             display: 'flex',
@@ -1053,7 +1413,13 @@ export default function HomeView({
             ) : (
               filteredModels.map((m) => {
                 const isSelected = selectedModel === m.filename;
-                const isModelRunning = isRunning && serverStatus?.activeModel === m.filename;
+                const runtimeSt = getModelRuntimeStatus(m.filename);
+                const isModelLoaded = runtimeSt === 'loaded';
+                const isModelLoading = runtimeSt === 'loading';
+                const isModelFailed = runtimeSt === 'failed';
+                const isChecked = checkedModels.includes(m.filename);
+                const isRerank = m.isRerankModel || m.launchParams?.reranking || /rerank/i.test(m.filename);
+                const isEmbed = !isRerank && (m.isEmbeddingModel || m.launchParams?.embeddings || /embed|bge/i.test(m.filename));
 
                 return (
                   <div
@@ -1061,19 +1427,39 @@ export default function HomeView({
                     onClick={() => setSelectedModel(m.filename)}
                     className="glass-panel glass-panel-hover"
                     style={{
-                      padding: '10px 12px',
+                      padding: '10px 11px',
                       cursor: 'pointer',
                       background: isSelected ? 'rgba(9, 105, 218, 0.1)' : 'var(--bg-card)',
                       border: isSelected 
                         ? '1.5px solid var(--primary)' 
-                        : isModelRunning 
+                        : isModelLoaded
                         ? '1.5px solid var(--c-emerald)' 
+                        : isModelLoading
+                        ? '1.5px solid var(--c-amber)'
                         : '1px solid var(--border-color)',
                       borderRadius: '8px',
                       transition: 'all 0.15s ease'
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+                      {isRouterMode && !m.isBroken && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => toggleCheckModel(m.filename, e)}
+                          style={{
+                            marginTop: '3px',
+                            width: '14px',
+                            height: '14px',
+                            accentColor: 'var(--primary)',
+                            cursor: 'pointer',
+                            flexShrink: 0
+                          }}
+                          title="勾选以参与批量加载或批量卸载"
+                        />
+                      )}
+
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{
                           fontSize: '12.5px',
@@ -1088,6 +1474,7 @@ export default function HomeView({
                           display: 'flex',
                           alignItems: 'center',
                           gap: '5px',
+                          flexWrap: 'wrap',
                           marginTop: '4px',
                           fontSize: '10.5px',
                           color: 'var(--text-dim)'
@@ -1095,12 +1482,18 @@ export default function HomeView({
                           <span>{m.sizeFormatted}</span>
                           <span>·</span>
                           <span className="badge badge-neutral" style={{ padding: '0px 4px', fontSize: '9.5px' }}>{m.quant}</span>
+                          {isRerank && (
+                            <span className="badge badge-amber" style={{ padding: '0px 4px', fontSize: '9px' }}>RERANK</span>
+                          )}
+                          {isEmbed && (
+                            <span className="badge badge-purple" style={{ padding: '0px 4px', fontSize: '9px' }}>EMB</span>
+                          )}
                           {m.family && <span>· {m.family}</span>}
                         </div>
                       </div>
 
-                      {/* 运行中状态徽章 / 选中标记 / 失效/隐藏提示 */}
-                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                      {/* 运行中状态徽章 + 独立加载/卸载小按钮 */}
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px', flexShrink: 0 }}>
                         {m.isBroken && (
                           <span className="badge badge-rose" style={{ fontSize: '9px', padding: '1px 4px' }}>
                             <AlertTriangle size={9} /> 失效
@@ -1111,12 +1504,65 @@ export default function HomeView({
                             <EyeOff size={9} /> 隐藏
                           </span>
                         )}
-                        {isModelRunning && (
-                          <span className="badge badge-emerald" style={{ fontSize: '9px', padding: '1px 4px' }}>
+                        {isModelLoaded && (
+                          <span className="badge badge-emerald" style={{ fontSize: '9px', padding: '1px 5px' }}>
                             运行中
                           </span>
                         )}
-                        {isSelected && !isModelRunning && !m.isBroken && (
+                        {isModelLoading && (
+                          <span className="badge badge-amber" style={{ fontSize: '9px', padding: '1px 5px' }}>
+                            加载中...
+                          </span>
+                        )}
+                        {isModelFailed && (
+                          <span className="badge badge-rose" style={{ fontSize: '9px', padding: '1px 5px' }}>
+                            失败
+                          </span>
+                        )}
+
+                        {isRouterMode && !m.isBroken && (
+                          (isModelLoaded || isModelLoading) ? (
+                            <button
+                              type="button"
+                              onClick={(e) => handleQuickUnloadModel(m.filename, e)}
+                              disabled={actionBusy || isBusy}
+                              style={{
+                                fontSize: '10px',
+                                padding: '2px 6px',
+                                borderRadius: '4px',
+                                border: '1px solid rgba(239, 68, 68, 0.35)',
+                                background: 'rgba(239, 68, 68, 0.08)',
+                                color: 'var(--c-rose)',
+                                cursor: 'pointer',
+                                fontWeight: 600
+                              }}
+                              title="单独卸载此模型并释放显存（不影响其他在跑模型）"
+                            >
+                              卸载
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => handleQuickLoadModel(m.filename, e)}
+                              disabled={actionBusy || isBusy}
+                              style={{
+                                fontSize: '10px',
+                                padding: '2px 6px',
+                                borderRadius: '4px',
+                                border: '1px solid rgba(14, 165, 233, 0.35)',
+                                background: 'rgba(14, 165, 233, 0.08)',
+                                color: 'var(--primary)',
+                                cursor: 'pointer',
+                                fontWeight: 600
+                              }}
+                              title="以此模型的专属参数并行加载开启"
+                            >
+                              + 加载
+                            </button>
+                          )
+                        )}
+
+                        {!isRouterMode && isSelected && !isModelLoaded && !m.isBroken && (
                           <CheckCircle2 size={13} style={{ color: 'var(--primary)' }} />
                         )}
                       </div>
@@ -1126,6 +1572,58 @@ export default function HomeView({
               })
             )}
           </div>
+
+          {/* 底部多选批量启动/卸载操作条 */}
+          {isRouterMode && checkedModels.length > 0 && (
+            <div style={{
+              marginTop: 'auto',
+              padding: '8px 10px',
+              borderRadius: '7px',
+              background: 'rgba(14, 165, 233, 0.08)',
+              border: '1px solid rgba(14, 165, 233, 0.3)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
+                <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>
+                  已选 {checkedModels.length} 个模型
+                  {modelsMax > 0 && checkedModels.length > modelsMax && (
+                    <span style={{ color: 'var(--c-amber)', marginLeft: '4px', fontWeight: 600 }}>
+                      (超上限 {modelsMax})
+                    </span>
+                  )}
+                </span>
+                <strong style={{ color: checkedModelsTotalVram > 16 ? 'var(--c-amber)' : 'var(--primary)' }}>
+                  合计 ~{checkedModelsTotalVram.toFixed(1)} GB
+                </strong>
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button
+                  type="button"
+                  onClick={handleBatchLoadChecked}
+                  disabled={actionBusy || isBusy}
+                  className="btn btn-primary"
+                  style={{ flex: 1, justifyContent: 'center', fontSize: '11.5px', padding: '5px 8px', fontWeight: 700 }}
+                >
+                  <Play size={12} />
+                  批量加载 ({checkedModels.length})
+                </button>
+                {checkedModels.some(f => ['loaded', 'loading'].includes(getModelRuntimeStatus(f))) && (
+                  <button
+                    type="button"
+                    onClick={handleBatchUnloadChecked}
+                    disabled={actionBusy || isBusy}
+                    className="btn btn-danger"
+                    style={{ justifyContent: 'center', fontSize: '11.5px', padding: '5px 8px' }}
+                  >
+                    <Square size={11} />
+                    批量卸载
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 第 2 列：一键预设方案 (两列展示预设卡片) */}
@@ -1149,7 +1647,7 @@ export default function HomeView({
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Sparkles size={16} style={{ color: 'var(--primary)' }} />
               <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0 }}>
-                一键预设方案
+                预设模板（点击套用）
               </h3>
               <span className="badge badge-neutral" style={{ fontSize: '10px' }}>
                 {filteredPresets.length} 可用
@@ -1262,12 +1760,12 @@ export default function HomeView({
               return (
                 <div
                   key={preset.id}
-                  onClick={() => !isRunning && handleApplyPreset(preset)}
+                  onClick={() => !isParamLocked && handleApplyPreset(preset)}
                   className="glass-panel glass-panel-hover"
                   style={{
                     padding: '10px 11px',
-                    cursor: isRunning ? 'not-allowed' : 'pointer',
-                    opacity: isRunning ? 0.7 : 1,
+                    cursor: isParamLocked ? 'not-allowed' : 'pointer',
+                    opacity: isParamLocked ? 0.7 : 1,
                     background: isSelected ? 'rgba(9, 105, 218, 0.1)' : 'var(--bg-card)',
                     borderColor: isSelected ? 'var(--primary)' : 'var(--border-color)',
                     display: 'flex',
@@ -1416,12 +1914,12 @@ export default function HomeView({
               return (
                 <div
                   key="__new_custom__"
-                  onClick={() => !isRunning && handleSelectNewCustom()}
+                  onClick={() => !isParamLocked && handleSelectNewCustom()}
                   className="glass-panel glass-panel-hover"
                   style={{
                     padding: '16px 12px',
-                    cursor: isRunning ? 'not-allowed' : 'pointer',
-                    opacity: isRunning ? 0.7 : 1,
+                    cursor: isParamLocked ? 'not-allowed' : 'pointer',
+                    opacity: isParamLocked ? 0.7 : 1,
                     background: isNewCustomSelected ? 'rgba(9, 105, 218, 0.08)' : 'var(--bg-subtle)',
                     borderColor: isNewCustomSelected ? 'var(--primary)' : 'var(--border-highlight)',
                     borderStyle: 'dashed',
@@ -1517,22 +2015,45 @@ export default function HomeView({
           boxSizing: 'border-box',
           overflow: 'hidden'
         }}>
-          {/* 头部标题与另存方案按钮 */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          {/* 头部标题与模型参数保存 / 另存方案按钮 */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Sliders size={16} style={{ color: 'var(--primary)' }} />
-              <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0 }}>具体启动参数</h3>
+              <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0 }}>本次启动参数</h3>
+              <small aria-live="polite">{parameterSource}</small>
             </div>
 
-            <button
-              onClick={handleSaveCurrentParamsAsPreset}
-              className="btn btn-secondary"
-              style={{ fontSize: '11px', padding: '2px 8px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              title="将当前调整的参数另存为独立方案"
-            >
-              <Bookmark size={11} style={{ color: 'var(--primary)' }} />
-              另存为方案
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+              {selectedModel && onUpdateModelMeta && (
+                <button
+                  type="button"
+                  onClick={handleSaveModelExclusiveParams}
+                  className="btn btn-ghost"
+                  style={{
+                    fontSize: '11px',
+                    padding: '2px 7px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    border: '1px solid var(--border-color)'
+                  }}
+                  title="将当前参数绑定记忆到此模型（方便预先配好多个模型后一键批量启动）"
+                >
+                  <Save size={11} style={{ color: 'var(--c-emerald)' }} />
+                  记忆到模型
+                </button>
+              )}
+
+              <button
+                onClick={handleSaveCurrentParamsAsPreset}
+                className="btn btn-secondary"
+                style={{ fontSize: '11px', padding: '2px 8px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                title="将当前调整的参数另存为独立方案"
+              >
+                <Bookmark size={11} style={{ color: 'var(--primary)' }} />
+                另存方案
+              </button>
+            </div>
           </div>
 
           {/* 参数表单区域 (可内部平滑滚动) */}
@@ -1571,7 +2092,7 @@ export default function HomeView({
                   max="99"
                   value={params.nGpuLayers}
                   onChange={(e) => setParams({ ...params, nGpuLayers: parseInt(e.target.value, 10) })}
-                  disabled={isRunning}
+                  disabled={isParamLocked}
                   className="range-slider"
                 />
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9.5px', color: 'var(--text-dim)', marginTop: '2px' }}>
@@ -1603,7 +2124,7 @@ export default function HomeView({
                       setParams({ ...params, ctxSize: Math.min(10000000, Math.max(1, v)) });
                     }
                   }}
-                  disabled={isRunning}
+                  disabled={isParamLocked}
                   className="input-text"
                   style={{ fontSize: '11.5px', padding: '5px 7px' }}
                   title="可输入任意正整数（1 ~ 10,000,000）"
@@ -1614,7 +2135,7 @@ export default function HomeView({
                     <button
                       key={v}
                       type="button"
-                      disabled={isRunning}
+                      disabled={isParamLocked}
                       onClick={() => setParams({ ...params, ctxSize: v })}
                       style={{
                         fontSize: '10px',
@@ -1623,7 +2144,7 @@ export default function HomeView({
                         border: `1px solid ${params.ctxSize === v ? 'var(--primary)' : 'var(--border-color)'}`,
                         background: params.ctxSize === v ? 'rgba(14, 165, 233, 0.12)' : 'transparent',
                         color: params.ctxSize === v ? 'var(--primary)' : 'var(--text-dim)',
-                        cursor: isRunning ? 'not-allowed' : 'pointer',
+                        cursor: isParamLocked ? 'not-allowed' : 'pointer',
                         fontWeight: params.ctxSize === v ? 700 : 500
                       }}
                     >
@@ -1638,7 +2159,7 @@ export default function HomeView({
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
-                cursor: isRunning ? 'not-allowed' : 'pointer',
+                cursor: isParamLocked ? 'not-allowed' : 'pointer',
                 fontSize: '11.5px',
                 color: 'var(--text-main)',
                 fontWeight: 600
@@ -1647,7 +2168,7 @@ export default function HomeView({
                   type="checkbox"
                   checked={params.flashAttn}
                   onChange={(e) => setParams({ ...params, flashAttn: e.target.checked })}
-                  disabled={isRunning}
+                  disabled={isParamLocked}
                   style={{ width: '15px', height: '15px', accentColor: 'var(--primary)' }}
                 />
                 <span>启用 Flash Attention 闪光注意力 (-fa on)</span>
@@ -1671,7 +2192,7 @@ export default function HomeView({
                     max="64"
                     value={params.threads}
                     onChange={(e) => setParams({ ...params, threads: parseInt(e.target.value, 10) || 8 })}
-                    disabled={isRunning}
+                    disabled={isParamLocked}
                     className="input-text"
                     style={{ fontSize: '11.5px', padding: '4px 6px' }}
                   />
@@ -1685,7 +2206,7 @@ export default function HomeView({
                     max="8"
                     value={params.parallel}
                     onChange={(e) => setParams({ ...params, parallel: parseInt(e.target.value, 10) || 1 })}
-                    disabled={isRunning}
+                    disabled={isParamLocked}
                     className="input-text"
                     style={{ fontSize: '11.5px', padding: '4px 6px' }}
                   />
@@ -1701,7 +2222,7 @@ export default function HomeView({
                 <select
                   value={params.batchSize ?? 2048}
                   onChange={(e) => setParams({ ...params, batchSize: parseInt(e.target.value, 10) })}
-                  disabled={isRunning}
+                  disabled={isParamLocked}
                   className="input-select"
                   style={{ fontSize: '11px', padding: '4px 6px' }}
                 >
@@ -1720,7 +2241,7 @@ export default function HomeView({
                   <select
                     value={params.cacheTypeK}
                     onChange={(e) => setParams({ ...params, cacheTypeK: e.target.value })}
-                    disabled={isRunning}
+                    disabled={isParamLocked}
                     className="input-select"
                     style={{ fontSize: '11px', padding: '4px 5px' }}
                   >
@@ -1736,7 +2257,7 @@ export default function HomeView({
                   <select
                     value={params.cacheTypeV}
                     onChange={(e) => setParams({ ...params, cacheTypeV: e.target.value })}
-                    disabled={isRunning}
+                    disabled={isParamLocked}
                     className="input-select"
                     style={{ fontSize: '11px', padding: '4px 5px' }}
                   >
@@ -1750,26 +2271,45 @@ export default function HomeView({
 
               {/* MCP 代理 & RAG 向量嵌入 (复选框组) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isRunning ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isParamLocked ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
                   <input
                     type="checkbox"
                     checked={params.mcpProxy}
                     onChange={(e) => setParams({ ...params, mcpProxy: e.target.checked })}
-                    disabled={isRunning}
+                    disabled={isParamLocked}
                     style={{ width: '14px', height: '14px', accentColor: 'var(--primary)' }}
                   />
                   <span>WebUI MCP 代理支持 (--webui-mcp-proxy)</span>
                 </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isRunning ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isParamLocked ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
                   <input
                     type="checkbox"
-                    checked={params.embeddings}
-                    onChange={(e) => setParams({ ...params, embeddings: e.target.checked })}
-                    disabled={isRunning}
+                    checked={Boolean(params.embeddings)}
+                    onChange={(e) => setParams({
+                      ...params,
+                      embeddings: e.target.checked,
+                      reranking: e.target.checked ? false : params.reranking
+                    })}
+                    disabled={isParamLocked}
                     style={{ width: '14px', height: '14px', accentColor: 'var(--primary)' }}
                   />
                   <span>启用 RAG 向量嵌入接口 (--embeddings)</span>
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isParamLocked ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(params.reranking)}
+                    onChange={(e) => setParams({
+                      ...params,
+                      reranking: e.target.checked,
+                      embeddings: e.target.checked ? false : params.embeddings
+                    })}
+                    disabled={isParamLocked}
+                    style={{ width: '14px', height: '14px', accentColor: 'var(--c-amber)' }}
+                  />
+                  <span>启用 Rerank 精排重排接口 (--reranking)</span>
                 </label>
               </div>
 
@@ -1780,7 +2320,7 @@ export default function HomeView({
                   type="text"
                   value={params.extraArgs}
                   onChange={(e) => setParams({ ...params, extraArgs: e.target.value })}
-                  disabled={isRunning}
+                  disabled={isParamLocked}
                   placeholder="例如: --api-key sk-123456 或 -ts 16,16"
                   className="input-text"
                   style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', padding: '4px 6px' }}
@@ -1814,10 +2354,10 @@ export default function HomeView({
                 <span style={{ color: 'var(--text-main)', fontWeight: 600, fontSize: '11px', flexShrink: 0 }}>显存预估:</span>
                 <span
                   style={{ color: 'var(--text-dim)', fontSize: '10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  title={`模型权重: ~${currentParamsVram.modelWeightVram}GB, KV缓存: ~${currentParamsVram.kvCacheVram}GB, CUDA运行时: ~${currentParamsVram.overheadVram}GB${currentParamsVram.isPartialOffload ? `, CPU内存: ~${currentParamsVram.systemRam}GB` : ''}`}
+                  title={`模型权重: ~${currentParamsVram.modelWeightVram}GB, KV缓存: ~${currentParamsVram.kvCacheVram}GB, CUDA运行时: ~${currentParamsVram.overheadVram}GB${currentParamsVram.isPureCpu || currentParamsVram.isPartialOffload ? `, CPU内存: ~${currentParamsVram.systemRam}GB` : ''}`}
                 >
                   W:{currentParamsVram.modelWeightVram}G · KV:{currentParamsVram.kvCacheVram}G
-                  {currentParamsVram.isPartialOffload && ` · CPU:${currentParamsVram.systemRam}G`}
+                  {(currentParamsVram.isPureCpu || currentParamsVram.isPartialOffload) && ` · CPU:${currentParamsVram.systemRam}G`}
                 </span>
               </div>
               <strong style={{
@@ -1828,6 +2368,28 @@ export default function HomeView({
                 🔥 ~{currentParamsVram.totalVram} GB
               </strong>
             </div>
+
+            {/* 多模型驻留累计显存提示（Router 运行中且已有驻留模型时显示） */}
+            {isRouterMode && isRunning && runningModelsTotalVram > 0 && (
+              <div style={{
+                padding: '5px 8px',
+                borderRadius: '6px',
+                background: 'rgba(16, 185, 129, 0.06)',
+                border: '1px solid rgba(16, 185, 129, 0.25)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '10.5px',
+                color: 'var(--text-muted)'
+              }}>
+                <span>已驻留 {activeRouterModels.length} 个模型 (~{runningModelsTotalVram.toFixed(1)}G)</span>
+                {selectedModelStatus === 'unloaded' && (
+                  <strong style={{ color: (runningModelsTotalVram + currentParamsVram.totalVramNumber) > 16 ? 'var(--c-amber)' : 'var(--c-emerald)' }}>
+                    加开后 ~{(runningModelsTotalVram + currentParamsVram.totalVramNumber).toFixed(1)} GB
+                  </strong>
+                )}
+              </div>
+            )}
 
             <div style={{
               fontSize: '11px',
@@ -1850,37 +2412,112 @@ export default function HomeView({
             </div>
 
             <div style={{ display: 'flex', gap: '8px' }}>
-              {!isRunning ? (
+              {!isRouterMode ? (
+                !isRunning ? (
+                  <button
+                    onClick={handleStart}
+                    disabled={isBusy || !selectedModel}
+                    className="btn btn-primary"
+                    style={{ width: '100%', padding: '9px 14px', fontSize: '13.5px', fontWeight: 700, justifyContent: 'center' }}
+                  >
+                    <Play size={15} />
+                    {isStarting ? '正在启动...' : '按当前参数启动'}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={onRestartServer}
+                      disabled={isBusy}
+                      className="btn btn-secondary"
+                      style={{ flex: 1, justifyContent: 'center', fontSize: '12px', padding: '7px' }}
+                    >
+                      <RotateCcw size={13} />
+                      重启
+                    </button>
+                    <button
+                      onClick={onStopServer}
+                      disabled={isBusy}
+                      className="btn btn-danger"
+                      style={{ flex: 1, justifyContent: 'center', fontSize: '12px', padding: '7px' }}
+                    >
+                      <Square size={13} />
+                      {isStopping ? '停止中...' : '停止服务'}
+                    </button>
+                  </>
+                )
+              ) : !isRunning ? (
                 <button
                   onClick={handleStart}
-                  disabled={isBusy || !selectedModel}
+                  disabled={isBusy || actionBusy || !selectedModel}
                   className="btn btn-primary"
                   style={{ width: '100%', padding: '9px 14px', fontSize: '13.5px', fontWeight: 700, justifyContent: 'center' }}
                 >
                   <Play size={15} />
-                  {isStarting ? '正在启动...' : '确认参数并启动服务'}
+                  {isStarting ? '正在启动网关...' : '启动网关并加载此模型'}
                 </button>
-              ) : (
+              ) : selectedModelStatus === 'loading' ? (
                 <>
                   <button
-                    onClick={onRestartServer}
-                    disabled={isBusy}
+                    disabled
                     className="btn btn-secondary"
-                    style={{ flex: 1, justifyContent: 'center', fontSize: '12px', padding: '7px' }}
+                    style={{ flex: 1, justifyContent: 'center', fontSize: '12.5px', padding: '8px' }}
                   >
-                    <RotateCcw size={13} />
-                    重启
+                    ⏳ 正在加载此模型...
                   </button>
                   <button
-                    onClick={onStopServer}
-                    disabled={isBusy}
+                    onClick={(e) => handleQuickUnloadModel(selectedModel, e)}
+                    disabled={actionBusy}
                     className="btn btn-danger"
-                    style={{ flex: 1, justifyContent: 'center', fontSize: '12px', padding: '7px' }}
+                    style={{ justifyContent: 'center', fontSize: '12px', padding: '8px 12px' }}
                   >
-                    <Square size={13} />
-                    {isStopping ? '停止中...' : '停止服务'}
+                    <Square size={12} />
+                    取消
                   </button>
                 </>
+              ) : selectedModelStatus === 'loaded' ? (
+                isSelectedModelParamsDirty ? (
+                  <>
+                    <button
+                      onClick={handleStart}
+                      disabled={isBusy || actionBusy}
+                      className="btn btn-primary"
+                      style={{ flex: 1.4, justifyContent: 'center', fontSize: '12.5px', padding: '8px', fontWeight: 700 }}
+                      title="应用新修改的参数热刷新网关，并自动恢复当前所有已运行模型"
+                    >
+                      <RotateCcw size={13} />
+                      应用新参数重载
+                    </button>
+                    <button
+                      onClick={(e) => handleQuickUnloadModel(selectedModel, e)}
+                      disabled={isBusy || actionBusy}
+                      className="btn btn-danger"
+                      style={{ flex: 0.9, justifyContent: 'center', fontSize: '12px', padding: '8px' }}
+                    >
+                      <Square size={12} />
+                      卸载
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={(e) => handleQuickUnloadModel(selectedModel, e)}
+                    disabled={isBusy || actionBusy}
+                    className="btn btn-danger"
+                    style={{ width: '100%', padding: '9px 14px', fontSize: '13px', fontWeight: 700, justifyContent: 'center' }}
+                  >
+                    <Square size={13} />
+                    卸载此模型 (释放显存)
+                  </button>
+                )
+              ) : (
+                <button
+                  onClick={handleStart}
+                  disabled={isBusy || actionBusy || !selectedModel}
+                  className="btn btn-primary"
+                  style={{ width: '100%', padding: '9px 14px', fontSize: '13.5px', fontWeight: 700, justifyContent: 'center' }}
+                >
+                  <Plus size={15} />
+                  并行加载此模型
+                </button>
               )}
             </div>
           </div>

@@ -1,12 +1,11 @@
 const BASE_URL = '';
 
 async function request(path, options = {}) {
+  const headers = new Headers(options.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const res = await fetch(`${BASE_URL}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
     ...options,
+    headers,
   });
 
   const contentType = res.headers.get('content-type') || '';
@@ -42,10 +41,13 @@ export const api = {
   selectFolder: (payload) => request('/api/utils/select-folder', { method: 'POST', body: JSON.stringify(payload) }),
   browsePath: (path) => request('/api/utils/browse-path', { method: 'POST', body: JSON.stringify({ path }) }),
 
-  // 服务控制
+  // 服务控制与多模型路由管理
   getServerStatus: () => request('/api/server/status'),
-  startServer: (payload) => request('/api/server/start', { method: 'POST', body: JSON.stringify(payload) }),
+  getRouterModels: () => request('/api/server/models'),
+  startServer: (payload) => request('/api/server/start', { method: 'POST', body: JSON.stringify(payload || {}) }),
   stopServer: () => request('/api/server/stop', { method: 'POST' }),
+  loadServerModels: (payload) => request('/api/server/models/load', { method: 'POST', body: JSON.stringify(payload) }),
+  unloadServerModels: (payload) => request('/api/server/models/unload', { method: 'POST', body: JSON.stringify(payload) }),
   getLogs: (offset = 0) => request(`/api/server/logs?offset=${offset}`),
   clearLogs: () => request('/api/server/logs/clear', { method: 'POST' }),
 
@@ -91,6 +93,8 @@ export const api = {
     es.addEventListener('log', (e) => {
       onMessage('log', JSON.parse(e.data));
     });
+
+    es.addEventListener('logs_cleared', () => onMessage('logs_cleared'));
 
     es.addEventListener('download_progress', (e) => {
       onMessage('download_progress', JSON.parse(e.data));

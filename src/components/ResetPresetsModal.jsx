@@ -20,8 +20,6 @@ export default function ResetPresetsModal({
   onConfirmReset,
   addToast
 }) {
-  if (!isOpen) return null;
-
   // 1. 是否重置官方设置（默认勾选）
   const [resetOfficial, setResetOfficial] = useState(true);
 
@@ -42,6 +40,8 @@ export default function ResetPresetsModal({
       setIsSubmitting(false);
     }
   }, [isOpen]);
+
+  if (!isOpen) return null;
 
   // 单项勾选/取消勾选
   const handleToggleSelect = (id) => {

@@ -1,8 +1,68 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, Bot, User, Trash2, Sparkles, Zap, RefreshCw, AlertCircle, Square } from 'lucide-react';
 
-export default function ChatPlayground({ serverStatus, addToast }) {
+export default function ChatPlayground({ serverStatus, models = [], selectedModel = '', addToast }) {
   const isRunning = serverStatus?.status === 'RUNNING';
+  const isRouterMode = serverStatus?.mode !== 'single';
+  const [targetModelId, setTargetModelId] = useState('');
+
+  // 构建可选对话模型列表（已加载优先，过滤或置后纯 Embedding 模型）
+  const modelOptions = useMemo(() => {
+    if (!isRouterMode) {
+      const singleId = (serverStatus?.activeModel || selectedModel || '').replace(/\.gguf$/i, '');
+      return singleId ? [{ id: singleId, label: singleId, status: isRunning ? 'loaded' : 'unloaded', isEmbed: false }] : [];
+    }
+
+    const routerList = Array.isArray(serverStatus?.routerModels) && serverStatus.routerModels.length > 0
+      ? serverStatus.routerModels
+      : models.filter(m => !m.isBroken).map(m => ({
+          id: m.filename.replace(/\.gguf$/i, ''),
+          filename: m.filename,
+          status: 'unloaded',
+          params: m.launchParams
+        }));
+
+    const mapped = routerList.map(rm => {
+      const isRerank = Boolean(rm.params?.reranking) || /rerank/i.test(rm.filename || rm.id);
+      const isEmbed = !isRerank && (Boolean(rm.params?.embeddings) || /embed|bge/i.test(rm.filename || rm.id));
+      return {
+        id: rm.id,
+        filename: rm.filename,
+        status: rm.status || 'unloaded',
+        isEmbed,
+        isRerank,
+        isNonChat: isEmbed || isRerank
+      };
+    });
+
+    const rank = (item) => {
+      if (item.isNonChat) return 10;
+      if (item.status === 'loaded') return 0;
+      if (item.status === 'loading') return 1;
+      return 2;
+    };
+
+    return mapped.sort((a, b) => rank(a) - rank(b));
+  }, [isRouterMode, serverStatus?.routerModels, serverStatus?.activeModel, models, selectedModel, isRunning]);
+
+  // 自动选择最合适的已加载对话模型
+  useEffect(() => {
+    if (modelOptions.length === 0) return;
+    const currentExists = modelOptions.some(o => o.id === targetModelId);
+    const currentObj = modelOptions.find(o => o.id === targetModelId);
+
+    // 若尚未选择，或当前选中的未加载而此时已有其他已加载的非 Embedding 模型，则自动对齐至已加载对话模型
+    if (!currentExists || (!currentObj || (currentObj.status !== 'loaded' && modelOptions.some(o => o.status === 'loaded' && !o.isNonChat)))) {
+      const preferredLoaded = modelOptions.find(o => o.status === 'loaded' && !o.isNonChat);
+      const selectedAlias = (selectedModel || '').replace(/\.gguf$/i, '');
+      const matchSelected = modelOptions.find(o => o.id === selectedAlias && !o.isNonChat);
+      const firstChat = modelOptions.find(o => !o.isNonChat) || modelOptions[0];
+      const next = preferredLoaded?.id || matchSelected?.id || firstChat?.id || '';
+      if (next && next !== targetModelId) {
+        setTargetModelId(next);
+      }
+    }
+  }, [modelOptions, selectedModel]);
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
@@ -15,6 +75,11 @@ export default function ChatPlayground({ serverStatus, addToast }) {
   const [stats, setStats] = useState(null); // { ttft: '120 ms', totalTime: '2.5 s' }
   const chatContainerRef = useRef(null);
   const abortControllerRef = useRef(null);
+
+  useEffect(() => () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+  }, []);
 
   // 仅在对话消息内部平滑滚动，绝不调用 scrollIntoView 导致整个网页视口跳动
   useEffect(() => {
@@ -41,7 +106,7 @@ export default function ChatPlayground({ serverStatus, addToast }) {
 
   const handleSend = async (customPrompt) => {
     const textToSend = customPrompt || input;
-    if (!textToSend.trim() || loading) return;
+    if (!textToSend.trim() || abortControllerRef.current) return;
 
     if (!isRunning) {
       addToast?.({ type: 'warning', title: '服务未启动', message: '请先在服务控制台启动 Llama 服务后再进行测试对话' });
@@ -59,49 +124,30 @@ export default function ChatPlayground({ serverStatus, addToast }) {
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
 
-    // 直接调用当前已启动服务的原生 /v1/chat/completions 接口（支持跨域直连）
-    const targetUrl = serverStatus?.endpoint 
-      ? `${serverStatus.endpoint}/v1/chat/completions` 
-      : `http://${serverStatus?.host || '127.0.0.1'}:${serverStatus?.port || 8080}/v1/chat/completions`;
-
     try {
       // 创建一个空的 assistant 消息
       const assistantMsg = { role: 'assistant', content: '' };
       setMessages([...newMessages, assistantMsg]);
 
-      let response;
-      try {
-        // 优先直连已启动服务的原生接口
-        response = await fetch(targetUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: abortController.signal,
-          body: JSON.stringify({
-            messages: newMessages.map(m => ({ role: m.role, content: m.content })),
-            temperature,
-            stream: true
-          })
-        });
-      } catch (directErr) {
-        // 若直接跨域受限，回退走代理接口
-        if (directErr.name === 'AbortError') throw directErr;
-        response = await fetch('/api/test-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: abortController.signal,
-          body: JSON.stringify({
-            messages: newMessages.map(m => ({ role: m.role, content: m.content })),
-            temperature,
-            stream: true
-          })
-        });
-      }
+      const reqPayload = {
+        ...(targetModelId ? { model: targetModelId } : {}),
+        messages: newMessages.map(m => ({ role: m.role, content: m.content })),
+        temperature,
+        stream: true
+      };
+
+      const response = await fetch('/api/test-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
+        body: JSON.stringify(reqPayload)
+      });
 
       if (!response.ok) {
         let errMsg = '请求失败';
         try {
           const errData = await response.json();
-          errMsg = errData.error || errMsg;
+          errMsg = typeof errData.error === 'string' ? errData.error : (errData.error?.message || errMsg);
         } catch (_) {}
         throw new Error(errMsg);
       }
@@ -114,6 +160,7 @@ export default function ChatPlayground({ serverStatus, addToast }) {
 
       while (true) {
         const { done, value } = await reader.read();
+        if (abortControllerRef.current !== abortController) return;
         if (done) break;
 
         if (!firstTokenTime) {
@@ -169,20 +216,23 @@ export default function ChatPlayground({ serverStatus, addToast }) {
       });
 
     } catch (err) {
-      if (err.name === 'AbortError') {
-        // 用户主动停止，保持已有文本
-      } else {
+      if (abortControllerRef.current === abortController && err.name !== 'AbortError') {
         console.error(err);
         setMessages([...newMessages, { role: 'assistant', content: `❌ 推断中断: ${err.message}` }]);
         addToast?.({ type: 'error', title: '推断中断', message: err.message });
       }
     } finally {
-      setLoading(false);
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === abortController) {
+        abortControllerRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   const handleClear = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setLoading(false);
     setMessages([
       {
         role: 'assistant',
@@ -204,7 +254,7 @@ export default function ChatPlayground({ serverStatus, addToast }) {
         flexWrap: 'wrap',
         gap: '10px'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <Sparkles size={18} style={{ color: 'var(--c-llama-sky)' }} />
           <span style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-main)' }}>
             快速推断对话 Playground
@@ -213,6 +263,40 @@ export default function ChatPlayground({ serverStatus, addToast }) {
             <span className="badge badge-emerald">已连线</span>
           ) : (
             <span className="badge badge-rose">服务离线</span>
+          )}
+
+          {isRouterMode && modelOptions.length > 0 && (
+            <select
+              value={targetModelId}
+              onChange={(e) => setTargetModelId(e.target.value)}
+              disabled={loading}
+              className="input-select"
+              style={{
+                fontSize: '11.5px',
+                padding: '3px 8px',
+                height: '26px',
+                width: 'auto',
+                maxWidth: '280px',
+                fontWeight: 600
+              }}
+              title="选择对话测试的目标模型（已加载模型可直接秒回，未加载模型在开启按需加载时将自动唤醒）"
+            >
+              {modelOptions.map((opt) => {
+                const prefix = opt.status === 'loaded' ? '🟢 ' : opt.status === 'loading' ? '🟡 ' : '⚪ ';
+                const suffix = opt.isRerank
+                  ? ' [重排模型]'
+                  : opt.isEmbed
+                  ? ' [向量模型]'
+                  : opt.status === 'loaded'
+                  ? ' (运行中)'
+                  : ' (按需唤醒)';
+                return (
+                  <option key={opt.id} value={opt.id}>
+                    {prefix}{opt.id}{suffix}
+                  </option>
+                );
+              })}
+            </select>
           )}
         </div>
 
@@ -233,7 +317,10 @@ export default function ChatPlayground({ serverStatus, addToast }) {
               max="2"
               step="0.1"
               value={temperature}
-              onChange={(e) => setTemperature(parseFloat(e.target.value) || 0.7)}
+              onChange={(e) => {
+                const value = parseFloat(e.target.value);
+                setTemperature(Number.isNaN(value) ? 0.7 : value);
+              }}
               className="input-text"
               style={{ width: '54px', padding: '2px 6px', height: '24px', fontSize: '11px' }}
             />

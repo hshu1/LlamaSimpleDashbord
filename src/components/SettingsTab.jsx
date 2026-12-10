@@ -26,6 +26,7 @@ import {
   X
 } from 'lucide-react';
 import { api } from '../api/client.js';
+import { copyText } from '../utils/clipboard.js';
 import FileBrowserModal from './FileBrowserModal.jsx';
 
 export default function SettingsModal({
@@ -34,7 +35,6 @@ export default function SettingsModal({
   config,
   configMeta = {},
   theme = 'system',
-  onThemeChange,
   onSaveConfig,
   onResetConfig,
   onOpenFolder,
@@ -48,8 +48,14 @@ export default function SettingsModal({
     defaultHost: '127.0.0.1',
     defaultPort: 8080,
     hfMirror: 'https://hf-mirror.com',
-    hfToken: '',
-    hideOfficialPresets: false
+
+    hideOfficialPresets: false,
+    serverMode: 'router',
+    routerConfig: {
+      modelsMax: 5,
+      modelsAutoload: true,
+      sleepIdleSeconds: -1
+    }
   });
 
   const [saving, setSaving] = useState(false);
@@ -68,7 +74,7 @@ export default function SettingsModal({
   });
 
   useEffect(() => {
-    if (config) {
+    if (isOpen && config) {
       setFormData({
         theme: config.theme || theme || 'system',
         executablePath: config.executablePath || '',
@@ -76,11 +82,17 @@ export default function SettingsModal({
         defaultHost: config.defaultHost || '127.0.0.1',
         defaultPort: config.defaultPort || 8080,
         hfMirror: config.hfMirror || 'https://hf-mirror.com',
-        hfToken: config.hfToken || '',
-        hideOfficialPresets: config.hideOfficialPresets === true
+
+        hideOfficialPresets: config.hideOfficialPresets === true,
+        serverMode: config.serverMode === 'single' ? 'single' : 'router',
+        routerConfig: {
+          modelsMax: config.routerConfig?.modelsMax ?? 5,
+          modelsAutoload: config.routerConfig?.modelsAutoload !== false,
+          sleepIdleSeconds: config.routerConfig?.sleepIdleSeconds ?? -1
+        }
       });
     }
-  }, [config, theme]);
+  }, [isOpen, config, theme]);
 
   const handleResetDefaults = async () => {
     if (!window.confirm('确定要清空 SQLite 个人参数并恢复为出厂默认初始化配置 (JSON) 吗？主题也将重置为系统默认。')) {
@@ -90,7 +102,6 @@ export default function SettingsModal({
     try {
       if (onResetConfig) {
         await onResetConfig();
-        onThemeChange?.('system');
       }
     } catch (e) {
       addToast?.({ type: 'error', title: '重置失败', message: e.message });
@@ -244,23 +255,33 @@ export default function SettingsModal({
     }
   };
 
-  const copyCode = (text) => {
-    navigator.clipboard.writeText(text);
-    addToast?.({ type: 'success', title: '已复制', message: '代码示例已复制到剪贴板' });
+  const copyCode = async (text) => {
+    try {
+      await copyText(text);
+      addToast?.({ type: 'success', title: '已复制', message: '代码示例已复制到剪贴板' });
+    } catch (e) {
+      addToast?.({ type: 'error', title: '复制失败', message: e.message });
+    }
   };
 
-  const currentEndpoint = `http://${formData.defaultHost || '127.0.0.1'}:${formData.defaultPort || 8080}`;
+  const displayHost = (!formData.defaultHost || formData.defaultHost === '0.0.0.0' || formData.defaultHost === '::')
+    ? '127.0.0.1'
+    : formData.defaultHost;
+  const currentEndpoint = `http://${displayHost}:${formData.defaultPort || 8080}`;
+
+  const activeAliasExample = (config?.activeModel || 'Qwen3.8-9B-Q4_K_M.gguf').replace(/\.gguf$/i, '');
 
   const pythonSnippet = `from openai import OpenAI
 
-# 连接本地已启动的 Llama.cpp 服务
+# 连接本地单端口多模型路由网关 (Router Mode)
 client = OpenAI(
     base_url="${currentEndpoint}/v1",
-    api_key="no-key-required"  # 本地服务默认无需 Key
+    api_key="no-key-required"
 )
 
+# 1. 调用指定对话大模型（支持多模型同时驻留，通过 model 别名区分）
 response = client.chat.completions.create(
-    model="default",
+    model="${activeAliasExample}",
     messages=[
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "你好！请写一段快速排序的 Python 实现。"}
@@ -272,11 +293,19 @@ response = client.chat.completions.create(
 for chunk in response:
     content = chunk.choices[0].delta.content or ""
     print(content, end="", flush=True)
+
+# 2. 同一端口直接调用并行开启的向量模型 (例如 Qwen3-Embedding-0.6B-Q8_0)
+# emb = client.embeddings.create(model="Qwen3-Embedding-0.6B-Q8_0", input="检索文本")
 `;
 
-  const curlSnippet = `curl ${currentEndpoint}/v1/chat/completions \\
+  const curlSnippet = `# 查看路由网关内所有模型及实时加载状态 (loaded / unloaded)
+curl ${currentEndpoint}/models
+
+# 调用指定模型进行对话（若开启按需加载，未驻留模型会自动唤醒）
+curl ${currentEndpoint}/v1/chat/completions \\
   -H "Content-Type: application/json" \\
   -d '{
+    "model": "${activeAliasExample}",
     "messages": [{"role": "user", "content": "你好，请做个自我介绍"}],
     "temperature": 0.7
   }'`;
@@ -574,6 +603,123 @@ for chunk in response:
                     </div>
                   </div>
 
+                  {/* 多模型路由策略配置 (Router Mode) */}
+                  <div style={{
+                    padding: '13px 14px',
+                    borderRadius: '8px',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-color)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-main)' }}>
+                          多模型并行与路由网关模式 (Llama Router Mode)
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '2px' }}>
+                          单端口同时托管多个对话模型与 Embedding 模型，支持中途暂停全部模型、多选批量启动与 LRU 自动显存淘汰
+                        </div>
+                      </div>
+
+                      <select
+                        value={formData.serverMode}
+                        onChange={(e) => setFormData({ ...formData, serverMode: e.target.value })}
+                        className="input-select"
+                        style={{ width: 'auto', minWidth: '230px', fontSize: '12px', padding: '5px 8px', fontWeight: 600 }}
+                      >
+                        <option value="router">Router 多模型动态路由网关 (推荐)</option>
+                        <option value="single">Single 传统单模型独占模式</option>
+                      </select>
+                    </div>
+
+                    {formData.serverMode === 'router' && (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', paddingTop: '6px', borderTop: '1px dashed var(--border-color)' }}>
+                        <div>
+                          <label className="input-label" style={{ fontSize: '11.5px', marginBottom: '4px' }}>
+                            最大同时驻留显存模型数 (--models-max):
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="32"
+                            value={formData.routerConfig?.modelsMax ?? 5}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              setFormData({
+                                ...formData,
+                                routerConfig: {
+                                  ...formData.routerConfig,
+                                  modelsMax: Number.isNaN(val) ? 5 : Math.max(0, val)
+                                }
+                              });
+                            }}
+                            className="input-text"
+                            style={{ fontSize: '12px', padding: '5px 8px' }}
+                            title="默认 5 个；设为 0 表示不限制上限，超出上限时按 LRU 自动卸载最久未使用的模型"
+                          />
+                          <div style={{ fontSize: '10.5px', color: 'var(--text-dim)', marginTop: '3px' }}>
+                            默认 5 个（设为 0 表示不限制，超出自动按 LRU 释放旧模型）
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="input-label" style={{ fontSize: '11.5px', marginBottom: '4px' }}>
+                            空闲自动休眠秒数 (--sleep-idle-seconds):
+                          </label>
+                          <input
+                            type="number"
+                            min="-1"
+                            max="86400"
+                            value={formData.routerConfig?.sleepIdleSeconds ?? -1}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              setFormData({
+                                ...formData,
+                                routerConfig: {
+                                  ...formData.routerConfig,
+                                  sleepIdleSeconds: Number.isNaN(val) ? -1 : val
+                                }
+                              });
+                            }}
+                            className="input-text"
+                            style={{ fontSize: '12px', padding: '5px 8px' }}
+                            title="-1 表示不自动休眠常驻显存；例如填 300 表示空闲 5 分钟后自动休眠释放显存"
+                          />
+                          <div style={{ fontSize: '10.5px', color: 'var(--text-dim)', marginTop: '3px' }}>
+                            -1 表示常驻不休眠；正整数（如 300）表示空闲超时自动释放
+                          </div>
+                        </div>
+
+                        <label style={{
+                          gridColumn: '1 / -1',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          cursor: 'pointer',
+                          fontSize: '12px',
+                          color: 'var(--text-main)',
+                          fontWeight: 600
+                        }}>
+                          <input
+                            type="checkbox"
+                            checked={formData.routerConfig?.modelsAutoload !== false}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              routerConfig: {
+                                ...formData.routerConfig,
+                                modelsAutoload: e.target.checked
+                              }
+                            })}
+                            style={{ width: '15px', height: '15px', accentColor: 'var(--primary)' }}
+                          />
+                          <span>允许外部 OpenAI API 请求到达时按需自动唤醒未加载模型 (--models-autoload)</span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+
                   {/* 屏蔽官方预设方案开关 */}
                   <div style={{
                     display: 'flex',
@@ -665,11 +811,16 @@ for chunk in response:
                   borderRadius: '8px',
                   border: '1px solid var(--border-color)'
                 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <span className="badge badge-emerald">Base URL</span>
                     <span style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--text-main)' }}>
                       {currentEndpoint}/v1
                     </span>
+                    {formData.defaultHost === '0.0.0.0' && (
+                      <span className="badge badge-primary" style={{ fontSize: '10.5px' }}>
+                        Docker / Dify: http://host.docker.internal:{formData.defaultPort || 8080}/v1
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"

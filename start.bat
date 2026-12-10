@@ -13,41 +13,12 @@ if errorlevel 1 goto NO_NODE
 where npm >nul 2>nul
 if errorlevel 1 goto NO_NPM
 
-echo [1/3] Scanning port 5175 / 3001 for previous instances...
-set "KILLED_PIDS="
+echo Browser will open when the dashboard is ready.
+set "LLAMA_RESTART_INSTANCE=1"
+set "LLAMA_OPEN_BROWSER=1"
+set "PORT=5175"
 
-for /f "tokens=2,5" %%a in ('netstat -aon ^| findstr ":5175" ^| findstr "LISTENING"') do (
-    call :TERMINATE_PROCESS %%b %%a
-)
-for /f "tokens=2,5" %%a in ('netstat -aon ^| findstr ":3001" ^| findstr "LISTENING"') do (
-    call :TERMINATE_PROCESS %%b %%a
-)
-goto START_APP
-
-:TERMINATE_PROCESS
-set "TARGET_PID=%1"
-set "BIND_ADDR=%2"
-if "%TARGET_PID%"=="" goto :EOF
-if "%TARGET_PID%"=="0" goto :EOF
-
-echo %KILLED_PIDS% | findstr /c:" %TARGET_PID% " >nul
-if errorlevel 1 (
-    echo [INFO] Terminating previous process PID %TARGET_PID% on %BIND_ADDR%...
-    taskkill /F /PID %TARGET_PID% >nul 2>nul
-    set "KILLED_PIDS=%KILLED_PIDS% %TARGET_PID% "
-)
-goto :EOF
-
-:START_APP
-if defined KILLED_PIDS (
-    echo [INFO] Waiting for port to be released...
-    timeout /t 1 /nobreak >nul
-)
-
-echo [2/3] Opening browser at http://127.0.0.1:5175 ...
-start "" "http://127.0.0.1:5175"
-
-echo [3/3] Starting Web Console via npm start on port 5175...
+echo Starting Web Console via npm start on port 5175...
 echo.
 echo ====================================================
 echo   Server is starting up...
@@ -56,6 +27,7 @@ echo ====================================================
 echo.
 
 call npm start
+set "DASHBOARD_EXIT=%errorlevel%"
 
 echo.
 echo ====================================================
@@ -63,7 +35,7 @@ echo   Server process stopped.
 echo ====================================================
 echo.
 pause
-exit /b 0
+exit /b %DASHBOARD_EXIT%
 
 :NO_NODE
 echo [ERROR] Node.js is not found in PATH!

@@ -25,8 +25,6 @@ export default function FileBrowserModal({
   filterExt = '', // e.g. '.exe'
   addToast
 }) {
-  if (!isOpen) return null;
-
   const [currentPath, setCurrentPath] = useState(initialPath || '');
   const [parentPath, setParentPath] = useState('');
   const [items, setItems] = useState([]);
@@ -57,6 +55,9 @@ export default function FileBrowserModal({
       loadDirectory(initialPath);
     }
   }, [isOpen, initialPath]);
+
+  if (!isOpen) return null;
+  const canGoUp = Boolean(parentPath || (currentPath && currentPath !== '/'));
 
   // 打开 Windows 原生系统文件/文件夹选择框
   const handleOpenNativeDialog = async () => {
@@ -175,9 +176,9 @@ export default function FileBrowserModal({
         }}>
           <button
             onClick={() => loadDirectory(parentPath)}
-            disabled={!parentPath || loading}
+            disabled={!canGoUp || loading}
             className="btn btn-ghost"
-            style={{ padding: '4px 8px', fontSize: '12px', color: parentPath ? 'var(--c-llama-sky)' : 'var(--text-dim)' }}
+            style={{ padding: '4px 8px', fontSize: '12px', color: canGoUp ? 'var(--c-llama-sky)' : 'var(--text-dim)' }}
             title="返回上一级目录"
           >
             <ArrowUp size={14} />

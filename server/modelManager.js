@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { exec, spawn } from 'child_process';
+import { spawn } from 'child_process';
 import { getAllModelMetadata } from './db.js';
 
 /**
@@ -52,22 +52,36 @@ export async function getLocalModels(modelsDir) {
       return { success: true, models: [], totalSize: 0, totalSizeBytes: 0, modelsDir };
     }
 
-    const entries = await fs.promises.readdir(modelsDir, { withFileTypes: true });
     const models = [];
     let totalSizeBytes = 0;
     const metadataMap = getAllModelMetadata();
+    const root = path.resolve(modelsDir);
+    const directories = [''];
 
-    for (const entry of entries) {
-      if (entry.isFile() && entry.name.toLowerCase().endsWith('.gguf')) {
-        const fullPath = path.join(modelsDir, entry.name);
+    while (directories.length) {
+      const directory = directories.pop();
+      let entries;
+      try {
+        entries = await fs.promises.readdir(path.join(root, directory), { withFileTypes: true });
+      } catch (err) {
+        if (!directory || !['EACCES', 'EPERM', 'ENOENT'].includes(err.code)) throw err;
+        continue;
+      }
+      for (const entry of entries) {
+        const filename = directory ? `${directory}/${entry.name}` : entry.name;
+        if (entry.isDirectory() && entry.name !== '.cache') {
+          directories.push(filename);
+        }
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.gguf')) continue;
+        const fullPath = path.join(root, filename);
         try {
           const stats = await fs.promises.stat(fullPath);
           totalSizeBytes += stats.size;
           const { quant, params, family } = parseModelMetadata(entry.name);
-          const meta = metadataMap[entry.name] || {};
+          const meta = metadataMap[filename] || {};
 
           models.push({
-            filename: entry.name,
+            filename,
             fullPath: fullPath,
             sizeBytes: stats.size,
             sizeFormatted: formatBytes(stats.size),
@@ -79,10 +93,13 @@ export async function getLocalModels(modelsDir) {
             description: meta.description || '',
             isHidden: meta.isHidden === true,
             isBroken: meta.isBroken === true,
-            tags: meta.tags || []
+            tags: meta.tags || [],
+            launchParams: meta.launchParams || null,
+            isRerankModel: /rerank/i.test(entry.name),
+            isEmbeddingModel: !/rerank/i.test(entry.name) && /embed|bge/i.test(entry.name)
           });
         } catch (e) {
-          console.error(`Error getting stats for ${entry.name}:`, e);
+          console.error(`Error getting stats for ${filename}:`, e);
         }
       }
     }
@@ -109,17 +126,27 @@ export async function getLocalModels(modelsDir) {
   }
 }
 
+export function localModelFilename(modelsDir, filename) {
+  const root = path.resolve(modelsDir);
+  const relative = path.relative(root, path.resolve(root, filename));
+  if (!relative || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !relative.toLowerCase().endsWith('.gguf')) {
+    throw new Error('模型文件必须位于模型目录内');
+  }
+  return relative.split(path.sep).join('/');
+}
+
 /**
  * 删除模型文件
  */
 export async function deleteModelFile(modelsDir, filename) {
-  // 安全校验防穿越
-  const safeFilename = path.basename(filename);
+  const safeFilename = localModelFilename(modelsDir, filename);
   const targetPath = path.join(modelsDir, safeFilename);
 
   if (!fs.existsSync(targetPath)) {
     throw new Error('模型文件不存在');
   }
+
+  localModelFilename(await fs.promises.realpath(modelsDir), await fs.promises.realpath(targetPath));
 
   await fs.promises.unlink(targetPath);
   return { success: true, message: `模型 ${safeFilename} 已删除` };
@@ -154,33 +181,37 @@ export function openInExplorer(rawPath) {
     }
 
     const stats = fs.statSync(target);
-    let cmd = '';
+    let command;
+    let args;
     if (process.platform === 'win32') {
-      if (stats.isDirectory()) {
-        cmd = `explorer.exe "${target}"`;
-      } else {
-        cmd = `explorer.exe /select,"${target}"`;
-      }
+      command = 'explorer.exe';
+      args = stats.isDirectory() ? [target] : ['/select,', target];
     } else if (process.platform === 'darwin') {
-      cmd = stats.isDirectory() ? `open "${target}"` : `open -R "${target}"`;
+      command = 'open';
+      args = stats.isDirectory() ? [target] : ['-R', target];
     } else {
-      cmd = `xdg-open "${target}"`;
+      command = 'xdg-open';
+      args = [target];
     }
 
-    exec(cmd, () => {
+    const opener = spawn(command, args, { windowsHide: false, stdio: 'ignore' });
+    opener.once('error', reject);
+    opener.once('spawn', () => {
+      opener.unref();
       resolve({ success: true, path: target });
     });
   });
 }
 
-function runPowerShellPicker(script) {
+function runPowerShellPicker(script, variables) {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') {
       return resolve({ success: false, error: '非 Windows 环境' });
     }
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
     const ps = spawn('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', encoded], {
-      windowsHide: false
+      windowsHide: false,
+      env: { ...process.env, ...variables }
     });
     let stdout = '';
     let stderr = '';
@@ -190,6 +221,8 @@ function runPowerShellPicker(script) {
       const selected = stdout ? stdout.trim().split(/\r?\n/).pop().trim() : '';
       if (code === 0 && selected) {
         resolve({ success: true, path: selected });
+      } else if (code !== 0 && stderr.trim()) {
+        resolve({ success: false, error: stderr.trim() });
       } else {
         resolve({ success: false, cancelled: true });
       }
@@ -249,17 +282,17 @@ export function openNativeFilePicker(
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 $d = New-Object System.Windows.Forms.OpenFileDialog
-$d.Title = "${title.replace(/"/g, '`"')}"
-$d.Filter = "${filter.replace(/"/g, '`"')}"
+$d.Title = $env:LLAMA_PICKER_TITLE
+$d.Filter = $env:LLAMA_PICKER_FILTER
 $d.CheckFileExists = $true
 $d.RestoreDirectory = $true
-$initDir = "${initialDir.replace(/"/g, '`"')}"
-if (Test-Path -Path $initDir) {
+$initDir = $env:LLAMA_PICKER_DIRECTORY
+if (Test-Path -LiteralPath $initDir) {
   $d.InitialDirectory = $initDir
 } else {
   $d.InitialDirectory = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::MyDocuments)
 }
-${initialFile ? `$d.FileName = "${initialFile.replace(/"/g, '`"')}"` : ''}
+if ($env:LLAMA_PICKER_FILE) { $d.FileName = $env:LLAMA_PICKER_FILE }
 $f = New-Object System.Windows.Forms.Form
 $f.TopMost = $true
 if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {
@@ -268,7 +301,12 @@ if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {
 $f.Dispose()
 $d.Dispose()
 `;
-  return runPowerShellPicker(script);
+  return runPowerShellPicker(script, {
+    LLAMA_PICKER_TITLE: title,
+    LLAMA_PICKER_FILTER: filter,
+    LLAMA_PICKER_DIRECTORY: initialDir,
+    LLAMA_PICKER_FILE: initialFile
+  });
 }
 
 /**
@@ -396,7 +434,7 @@ namespace ModernDialog {
 
 try {
     Add-Type -TypeDefinition $code -ErrorAction Stop
-    $result = [ModernDialog.FolderPicker]::ShowDialog("${title.replace(/"/g, '`"')}", "${initialDir.replace(/"/g, '`"')}")
+    $result = [ModernDialog.FolderPicker]::ShowDialog($env:LLAMA_PICKER_TITLE, $env:LLAMA_PICKER_DIRECTORY)
     if ($result) {
         [Console]::WriteLine($result)
     }
@@ -404,10 +442,10 @@ try {
     # 兼容性降级
     Add-Type -AssemblyName System.Windows.Forms
     $d = New-Object System.Windows.Forms.FolderBrowserDialog
-    $d.Description = "${title.replace(/"/g, '`"')}"
+    $d.Description = $env:LLAMA_PICKER_TITLE
     $d.ShowNewFolderButton = $true
-    $initDir = "${initialDir.replace(/"/g, '`"')}"
-    if (Test-Path -Path $initDir) {
+    $initDir = $env:LLAMA_PICKER_DIRECTORY
+    if (Test-Path -LiteralPath $initDir) {
         $d.SelectedPath = $initDir
     } else {
         $d.SelectedPath = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::MyDocuments)
@@ -421,7 +459,10 @@ try {
     $d.Dispose()
 }
 `;
-  return runPowerShellPicker(script);
+  return runPowerShellPicker(script, {
+    LLAMA_PICKER_TITLE: title,
+    LLAMA_PICKER_DIRECTORY: initialDir
+  });
 }
 
 /**
@@ -429,39 +470,19 @@ try {
  */
 export async function browseFilesystem(targetPath = '') {
   try {
-    let current = '';
-
-    // 特殊指令或无效路径处理
-    if (targetPath === '__DOCUMENTS__') {
-      current = path.join(os.homedir(), 'Documents');
-    } else if (targetPath && fs.existsSync(targetPath)) {
-      current = path.resolve(targetPath);
-    } else if (targetPath) {
-      // 传入了非空但不存在的路径，回退到系统“文档”目录
-      const docDir = path.join(os.homedir(), 'Documents');
-      if (fs.existsSync(docDir)) {
-        current = docDir;
-      }
+    if (!targetPath && process.platform === 'win32') {
+      const drives = Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => `${letter}:\\`);
+      return {
+        success: true,
+        isRoot: true,
+        currentPath: '',
+        parentPath: '',
+        items: drives.filter(drive => fs.existsSync(drive))
+          .map(drive => ({ name: drive, path: drive, isDir: true, isDrive: true }))
+      };
     }
 
-    // 如果仍未解析到有效路径，默认定位到系统“文档”目录，再回退到盘符列表
-    if (!current || !fs.existsSync(current)) {
-      const docDir = path.join(os.homedir(), 'Documents');
-      if (fs.existsSync(docDir)) {
-        current = docDir;
-      } else if (process.platform === 'win32') {
-        const drives = ['C:\\', 'D:\\', 'E:\\', 'F:\\', 'G:\\', 'H:\\'].filter(d => fs.existsSync(d));
-        return {
-          success: true,
-          isRoot: true,
-          currentPath: '',
-          parentPath: '',
-          items: drives.map(d => ({ name: d, path: d, isDir: true, isDrive: true }))
-        };
-      } else {
-        current = os.homedir() || '/';
-      }
-    }
+    let current = path.resolve(resolveInitialDir(targetPath === '__DOCUMENTS__' ? '' : targetPath));
 
     const stat = await fs.promises.stat(current);
     if (!stat.isDirectory()) {

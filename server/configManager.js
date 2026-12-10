@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { 
+  deleteUserSetting,
   getAllUserSettings, 
   getUserSetting, 
   setUserSetting, 
@@ -28,11 +29,12 @@ export function findFileInDir(baseDir, filename, maxDepth = 3, currentDepth = 0)
         return path.join(baseDir, entry.name);
       }
     }
-    for (const entry of entries) {
-      if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules' && entry.name !== 'dist') {
-        const found = findFileInDir(path.join(baseDir, entry.name), filename, maxDepth, currentDepth + 1);
-        if (found) return found;
-      }
+    const subDirs = entries
+      .filter(e => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'dist')
+      .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
+    for (const entry of subDirs) {
+      const found = findFileInDir(path.join(baseDir, entry.name), filename, maxDepth, currentDepth + 1);
+      if (found) return found;
     }
   } catch (e) {}
   return null;
@@ -129,7 +131,7 @@ export function getInitialConfig() {
   return {
     theme: rawConfig.theme || "system",
     themePalette: rawConfig.themePalette || null,
-    executablePath: exePath,
+    executablePath: process.env.LLAMA_SERVER_EXECUTABLE || exePath,
     modelsPath: modelsDir,
     defaultHost: rawConfig.defaultHost || "127.0.0.1",
     defaultPort: rawConfig.defaultPort || 8080,
@@ -144,6 +146,12 @@ export function getInitialConfig() {
     hfToken: rawConfig.hfToken || "",
     activeModel: rawConfig.activeModel || "",
     hideOfficialPresets: rawConfig.hideOfficialPresets === true,
+    serverMode: rawConfig.serverMode === 'single' ? 'single' : 'router',
+    routerConfig: {
+      modelsMax: typeof rawConfig.routerConfig?.modelsMax === 'number' ? rawConfig.routerConfig.modelsMax : 5,
+      modelsAutoload: rawConfig.routerConfig?.modelsAutoload !== false,
+      sleepIdleSeconds: typeof rawConfig.routerConfig?.sleepIdleSeconds === 'number' ? rawConfig.routerConfig.sleepIdleSeconds : -1
+    },
     launchParams: rawConfig.launchParams || {
       nGpuLayers: 99,
       ctxSize: 8000,
@@ -191,7 +199,7 @@ export function getEffectivePresets(modelFilename = null) {
   const userPresets = getUserPresets(modelFilename) || [];
 
   // 合并
-  const combined = [...userPresets, ...systemPresets];
+  const combined = [...new Map([...systemPresets, ...userPresets].map(p => [p.id, p])).values()];
 
   // 排序
   combined.sort((a, b) => {
@@ -246,9 +254,9 @@ export function getEffectiveConfig(modelFilename = null) {
     'defaultPort',
     'hfMirror',
     'customMirrors',
-    'hfToken',
     'activeModel',
-    'hideOfficialPresets'
+    'hideOfficialPresets',
+    'serverMode'
   ];
 
   for (const key of checkKeys) {
@@ -256,6 +264,19 @@ export function getEffectiveConfig(modelFilename = null) {
       result[key] = userSettings[key];
       overriddenKeys.push(key);
     }
+  }
+
+  result.hfToken = userSettings.hfCredential?.token || '';
+  result.hfTokenOrigin = userSettings.hfCredential?.origin || '';
+  if (result.hfToken) overriddenKeys.push('hfToken');
+
+  // 合并 routerConfig
+  if (userSettings.routerConfig && typeof userSettings.routerConfig === 'object') {
+    result.routerConfig = {
+      ...initial.routerConfig,
+      ...userSettings.routerConfig
+    };
+    overriddenKeys.push('routerConfig');
   }
 
   // 合并 launchParams (深度合并)
@@ -291,13 +312,24 @@ export function getEffectiveConfig(modelFilename = null) {
 export function saveUserConfig(updates = {}) {
   if (!updates || typeof updates !== 'object') return getEffectiveConfig();
 
+  if (updates.hfToken !== undefined) {
+    if (typeof updates.hfToken !== 'string') throw new Error('HF Token 格式错误');
+    const token = updates.hfToken.trim();
+    const mirror = updates.hfMirror ?? getEffectiveConfig().config.hfMirror;
+    if (token) {
+      const url = new URL(mirror);
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('保存 HF Token 需要有效的 HTTPS 镜像');
+      setUserSetting('hfCredential', { token, origin: url.origin });
+    } else deleteUserSetting('hfCredential');
+    deleteUserSetting('hfToken');
+  }
+
   const stringKeys = [
     'theme',
     'executablePath',
     'modelsPath',
     'defaultHost',
     'hfMirror',
-    'hfToken',
     'activeModel'
   ];
 
@@ -322,6 +354,26 @@ export function saveUserConfig(updates = {}) {
 
   if (updates.hideOfficialPresets !== undefined) {
     setUserSetting('hideOfficialPresets', updates.hideOfficialPresets === true);
+  }
+
+  if (updates.serverMode === 'router' || updates.serverMode === 'single') {
+    setUserSetting('serverMode', updates.serverMode);
+  }
+
+  if (updates.routerConfig && typeof updates.routerConfig === 'object') {
+    const currentRouter = getUserSetting('routerConfig') || {};
+    const rawMax = parseInt(updates.routerConfig.modelsMax, 10);
+    const rawSleep = parseInt(updates.routerConfig.sleepIdleSeconds, 10);
+    const mergedRouter = {
+      ...currentRouter,
+      ...updates.routerConfig,
+      modelsMax: isNaN(rawMax) ? (currentRouter.modelsMax ?? 5) : Math.max(0, rawMax),
+      modelsAutoload: updates.routerConfig.modelsAutoload !== undefined
+        ? updates.routerConfig.modelsAutoload !== false
+        : (currentRouter.modelsAutoload ?? true),
+      sleepIdleSeconds: isNaN(rawSleep) ? (currentRouter.sleepIdleSeconds ?? -1) : rawSleep
+    };
+    setUserSetting('routerConfig', mergedRouter);
   }
 
   if (updates.launchParams && typeof updates.launchParams === 'object') {

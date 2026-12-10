@@ -43,7 +43,8 @@ export function estimateFullContextVram({
   const safeCtx = Math.max(512, parseInt(ctxSize, 10) || 8000);
   const safeBatch = Math.max(128, parseInt(batchSize, 10) || 2048);
   const safeParallel = Math.max(1, parseInt(parallel, 10) || 1);
-  const safeNgl = typeof nGpuLayers === 'number' ? Math.max(0, Math.min(99, nGpuLayers)) : 99;
+  const gpuLayers = nGpuLayers == null || String(nGpuLayers).trim() === '' ? NaN : Number(nGpuLayers);
+  const safeNgl = Number.isFinite(gpuLayers) ? Math.max(0, Math.min(99, gpuLayers)) : 99;
   const isGpuOffload = safeNgl > 0;
 
   // --- 2. 模型权重大小 (GB) ---
@@ -54,35 +55,11 @@ export function estimateFullContextVram({
     : defaultModelSizeGB;
 
   // --- 3. 模型架构参数 (优先使用显式传入，否则根据实际文件大小智能分级推导) ---
-  let estimatedLayers = numLayers;
-  let estimatedKvHeads = numKvHeads;
-
-  if (estimatedLayers === null || estimatedKvHeads === null) {
-    if (actualModelSizeGB <= 0) {
-      estimatedLayers = 32;
-      estimatedKvHeads = 8;
-    } else if (actualModelSizeGB < 2.5) {
-      // 0.5B ~ 3B 模型 (如 Qwen 1.5B / Llama 3.2 1B/3B)
-      estimatedLayers = 24; 
-      estimatedKvHeads = 4;
-    } else if (actualModelSizeGB <= 6.5) {
-      // 7B ~ 9B 模型 (如 Llama 8B / Qwen 7B/9B)
-      estimatedLayers = 32; 
-      estimatedKvHeads = 8;
-    } else if (actualModelSizeGB <= 13.0) {
-      // 14B 模型 (如 Qwen 14B)
-      estimatedLayers = 48; 
-      estimatedKvHeads = 8;
-    } else if (actualModelSizeGB <= 25.0) {
-      // 32B 模型 (如 Qwen 32B / DeepSeek 32B)
-      estimatedLayers = 64; 
-      estimatedKvHeads = 8;
-    } else {
-      // 70B 及以上超大模型
-      estimatedLayers = 80; 
-      estimatedKvHeads = 8;
-    }
-  }
+  const [inferredLayers, inferredKvHeads] = [
+    [2.5, 24, 4], [6.5, 32, 8], [13, 48, 8], [25, 64, 8], [Infinity, 80, 8]
+  ].find(([maxSize], index) => index === 0 ? actualModelSizeGB < maxSize : actualModelSizeGB <= maxSize).slice(1);
+  const estimatedLayers = numLayers ?? inferredLayers;
+  const estimatedKvHeads = numKvHeads ?? inferredKvHeads;
 
   // --- 4. GPU 卸载比例与权重拆分 ---
   const totalLayers = estimatedLayers;
