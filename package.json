@@ -5,6 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "setup": "node setup_env.mjs",
     "dev": "node dev.js",
     "dev:client": "vite",
     "dev:server": "node server/index.js",
