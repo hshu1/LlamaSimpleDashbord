@@ -8,12 +8,13 @@ import { getAllModelMetadata } from './db.js';
  * 格式化字节大小为人类可读字符串
  */
 export function formatBytes(bytes, decimals = 2) {
-  if (bytes === 0) return '0 B';
+  const count = Number(bytes);
+  if (!Number.isFinite(count) || count <= 0) return '0 B';
   const k = 1024;
-  const dm = decimals < 0 ? 0 : decimals;
+  const dm = Math.max(0, Math.min(100, Number(decimals) || 0));
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+  const i = Math.min(sizes.length - 1, Math.max(0, Math.floor(Math.log(count) / Math.log(k))));
+  return parseFloat((count / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
 
 /**
@@ -41,6 +42,131 @@ export function parseModelMetadata(filename) {
   else if (lower.includes('glm') || lower.includes('chatglm')) family = 'GLM';
 
   return { quant, params, family };
+}
+
+const ggufMetaCache = new Map();
+const GGUF_FIXED_SIZES = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
+const ENCODER_ONLY_ARCHS = new Set(['bert', 'nomic-bert', 'jina-bert-v2', 'roberta', 'xlm-roberta', 'neo-bert', 'modern-bert']);
+
+/**
+ * 轻量读取 GGUF 文件头元数据（仅跳过词表数组，耗时 <1ms，按 mtime/size 缓存）
+ */
+export function readGgufMetadata(filePath, stats = null) {
+  try {
+    const fileStats = stats || fs.statSync(filePath);
+    const cacheKey = `${filePath}|${fileStats.size}|${fileStats.mtimeMs}`;
+    if (ggufMetaCache.has(cacheKey)) {
+      return ggufMetaCache.get(cacheKey);
+    }
+
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const size = fileStats.size;
+      let pos = 0;
+      const readBuf = (n) => {
+        if (n < 0 || pos + n > size) throw new Error('EOF');
+        const b = Buffer.allocUnsafe(n);
+        const r = fs.readSync(fd, b, 0, n, pos);
+        if (r < n) throw new Error('EOF');
+        pos += n;
+        return b;
+      };
+      const readU32 = () => readBuf(4).readUInt32LE(0);
+      const readI32 = () => readBuf(4).readInt32LE(0);
+      const readF32 = () => readBuf(4).readFloatLE(0);
+      const readU64 = () => {
+        const val = readBuf(8).readBigUInt64LE(0);
+        if (val > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('OVERFLOW');
+        return Number(val);
+      };
+      const readStr = (maxLen = 512) => {
+        const len = readU64();
+        if (len > maxLen) {
+          pos += len;
+          return null;
+        }
+        return readBuf(len).toString('utf8');
+      };
+      const skipVal = (t, depth = 0) => {
+        if (depth > 4) throw new Error('DEPTH');
+        if (t in GGUF_FIXED_SIZES) { pos += GGUF_FIXED_SIZES[t]; return; }
+        if (t === 8) { const len = readU64(); pos += len; return; }
+        if (t === 9) {
+          const et = readU32();
+          const cnt = readU64();
+          if (et in GGUF_FIXED_SIZES) { pos += cnt * GGUF_FIXED_SIZES[et]; return; }
+          if (cnt > 2048) throw new Error('LARGE_ARRAY');
+          for (let j = 0; j < cnt; j++) skipVal(et, depth + 1);
+          return;
+        }
+        throw new Error('UNKNOWN_TYPE');
+      };
+
+      if (size < 24 || readBuf(4).toString('ascii') !== 'GGUF') return null;
+      const version = readU32();
+      if (version < 2 || version > 10) return null;
+      readU64(); // tensorCount
+      const kvCount = Math.min(readU64(), 4096);
+
+      const raw = {};
+      for (let i = 0; i < kvCount; i++) {
+        const key = readStr(256);
+        const type = readU32();
+        if (!key) {
+          skipVal(type);
+          continue;
+        }
+        if (key === 'tokenizer.ggml.tokens' || key === 'tokenizer.ggml.merges') {
+          break;
+        }
+        const want = /^(general\.(architecture|name|type)|.*\.(context_length|block_count|attention\.head_count|attention\.head_count_kv|attention\.key_length|attention\.value_length|pooling_type|ssm\.state_size|recurrent))$/.test(key);
+        if (want) {
+          if (type === 4) raw[key] = readU32();
+          else if (type === 5) raw[key] = readI32();
+          else if (type === 6) raw[key] = readF32();
+          else if (type === 7) raw[key] = readBuf(1).readUInt8(0) !== 0;
+          else if (type === 8) raw[key] = readStr(512);
+          else if (type === 10) raw[key] = readU64();
+          else skipVal(type);
+        } else {
+          try {
+            skipVal(type);
+          } catch {
+            break;
+          }
+        }
+      }
+
+      const arch = typeof raw['general.architecture'] === 'string' ? raw['general.architecture'].toLowerCase() : '';
+      const pickArchNum = (suffix) => {
+        if (arch && Number.isFinite(raw[`${arch}.${suffix}`])) return raw[`${arch}.${suffix}`];
+        const found = Object.entries(raw).find(([k, v]) => k.endsWith(`.${suffix}`) && Number.isFinite(v));
+        return found ? found[1] : null;
+      };
+
+      const ggufMeta = {
+        architecture: arch || null,
+        contextLength: pickArchNum('context_length'),
+        blockCount: pickArchNum('block_count'),
+        headCount: pickArchNum('attention.head_count'),
+        kvHeadCount: pickArchNum('attention.head_count_kv'),
+        headDim: pickArchNum('attention.key_length') || pickArchNum('attention.value_length'),
+        poolingType: pickArchNum('pooling_type'),
+        hasSsm: Boolean(
+          pickArchNum('ssm.state_size') ||
+          Object.keys(raw).some(k => k.endsWith('.recurrent'))
+        )
+      };
+
+      if (ggufMetaCache.size > 512) ggufMetaCache.clear();
+      ggufMetaCache.set(cacheKey, ggufMeta);
+      return ggufMeta;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -79,6 +205,15 @@ export async function getLocalModels(modelsDir) {
           totalSizeBytes += stats.size;
           const { quant, params, family } = parseModelMetadata(entry.name);
           const meta = metadataMap[filename] || {};
+          const ggufMeta = readGgufMetadata(fullPath, stats);
+
+          // 优先使用 GGUF 头部的 pooling_type / 架构判断模型类型，缺失时回退文件名识别
+          const isRerankModel = ggufMeta?.poolingType === 4 || (ggufMeta?.poolingType == null && /rerank/i.test(entry.name));
+          const isEmbeddingModel = !isRerankModel && (
+            (ggufMeta?.poolingType >= 1 && ggufMeta?.poolingType <= 3) ||
+            (ggufMeta?.architecture && ENCODER_ONLY_ARCHS.has(ggufMeta.architecture)) ||
+            (ggufMeta?.poolingType == null && /embed|bge/i.test(entry.name))
+          );
 
           models.push({
             filename,
@@ -95,8 +230,9 @@ export async function getLocalModels(modelsDir) {
             isBroken: meta.isBroken === true,
             tags: meta.tags || [],
             launchParams: meta.launchParams || null,
-            isRerankModel: /rerank/i.test(entry.name),
-            isEmbeddingModel: !/rerank/i.test(entry.name) && /embed|bge/i.test(entry.name)
+            ggufMeta,
+            isRerankModel,
+            isEmbeddingModel
           });
         } catch (e) {
           console.error(`Error getting stats for ${filename}:`, e);

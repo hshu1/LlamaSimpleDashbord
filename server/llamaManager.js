@@ -74,6 +74,7 @@ class LlamaManager extends EventEmitter {
     this.initialLoads = null;
     this.startupWaiters = [];
     this.stopPromise = null;
+    this.processClosedMap = new WeakMap();
   }
 
   addLog(content, source = 'stdout', modelId = null, modelStart = false) {
@@ -161,10 +162,11 @@ class LlamaManager extends EventEmitter {
   /**
    * 标记某模型的预设参数被更新（判断是否与当前运行中的 INI 存在差异）
    */
-  markModelParamsUpdated(filename, params) {
+  markModelParamsUpdated(modelOrFilename, params) {
+    const filename = typeof modelOrFilename === 'string' ? modelOrFilename : modelOrFilename?.filename;
     if (!filename || !params) return;
     const alias = toModelAlias(filename);
-    const norm = normalizeModelParams(params, filename);
+    const norm = normalizeModelParams(params, modelOrFilename);
     const newSig = buildParamsSignature(norm);
     const currentSig = this.appliedPresetSignatures.get(alias);
     if (this.status === 'RUNNING' && this.mode === 'router' && currentSig && currentSig !== newSig) {
@@ -199,8 +201,8 @@ class LlamaManager extends EventEmitter {
       if (m.fullPath && !fs.existsSync(m.fullPath)) continue;
 
       const alias = toModelAlias(m.filename);
-      // 若无专属参数，基于全局参数继承时剥离 embeddings/reranking，防止某模型的类型标记污染其他模型
-      const norm = resolveModelParams(fallbackGlobalParams, perModelOverrides[m.filename] || m.launchParams, m.filename);
+      // 若无专属参数，基于全局参数继承时剥离 embeddings/reranking，并按模型真实能力清洗不支持项
+      const norm = resolveModelParams(fallbackGlobalParams, perModelOverrides[m.filename] || m.launchParams, m);
 
       const entries = new Map([
         ['model', m.fullPath],
@@ -466,6 +468,7 @@ class LlamaManager extends EventEmitter {
     executablePath,
     modelPath = '',
     modelFilename = path.basename(modelPath),
+    modelObj = null,
     models = [],
     initialLoadFilenames = [],
     perModelOverrides = {},
@@ -515,26 +518,27 @@ class LlamaManager extends EventEmitter {
         this.addLog(`========================================`, 'sys');
 
         const modelAlias = toModelAlias(this.activeModel);
+        const norm = normalizeModelParams(params, modelObj || this.activeModel);
         args = [
           '-m', modelPath,
           '--alias', modelAlias,
           '--host', this.host,
           '--port', this.port.toString(),
-          '--n-gpu-layers', (params.nGpuLayers ?? 99).toString(),
-          '--ctx-size', normalizeModelParams(params).ctxSize.toString(),
+          '--n-gpu-layers', norm.nGpuLayers.toString(),
+          '--ctx-size', norm.ctxSize.toString(),
         ];
 
-        if (params.threads) args.push('-t', params.threads.toString());
-        if (params.parallel) args.push('-np', params.parallel.toString());
-        if (params.batchSize) args.push('-b', params.batchSize.toString());
-        if (params.flashAttn) args.push('-fa', 'on');
-        if (params.cacheTypeK && params.cacheTypeK !== 'f16') args.push('--cache-type-k', params.cacheTypeK);
-        if (params.cacheTypeV && params.cacheTypeV !== 'f16') args.push('--cache-type-v', params.cacheTypeV);
-        if (params.mcpProxy) args.push('--webui-mcp-proxy');
-        if (params.reranking) args.push('--reranking');
-        else if (params.embeddings) args.push('--embeddings');
-        if (params.extraArgs && typeof params.extraArgs === 'string') {
-          args.push(...tokenizeArgs(params.extraArgs));
+        if (norm.threads) args.push('-t', norm.threads.toString());
+        if (norm.parallel) args.push('-np', norm.parallel.toString());
+        if (norm.batchSize) args.push('-b', norm.batchSize.toString());
+        if (norm.flashAttn) args.push('-fa', 'on');
+        if (norm.cacheTypeK && norm.cacheTypeK !== 'f16') args.push('--cache-type-k', norm.cacheTypeK);
+        if (norm.cacheTypeV && norm.cacheTypeV !== 'f16') args.push('--cache-type-v', norm.cacheTypeV);
+        if (norm.mcpProxy) args.push('--webui-mcp-proxy');
+        if (norm.reranking) args.push('--reranking');
+        else if (norm.embeddings) args.push('--embeddings');
+        if (norm.extraArgs && typeof norm.extraArgs === 'string') {
+          args.push(...tokenizeArgs(norm.extraArgs));
         }
       } else {
         // Router 多模型网关模式
@@ -586,6 +590,10 @@ class LlamaManager extends EventEmitter {
         windowsHide: true,
         env: { ...process.env, PYTHONIOENCODING: 'utf-8', LC_ALL: 'C.UTF-8' }
       });
+
+      this.processClosedMap.set(proc, new Promise(resolve => {
+        proc.once('close', resolve);
+      }));
 
       this.initialLoads = this.mode === 'router' ? { proc, aliases: [...new Set(initialLoadFilenames.map(toModelAlias))] } : null;
       this.process = proc;
@@ -767,7 +775,8 @@ class LlamaManager extends EventEmitter {
         executablePath,
         modelPath: targetModelObj.fullPath,
         modelFilename: firstFile,
-        params: resolveModelParams(globalParams, perModelOverrides[firstFile] || targetModelObj.launchParams, firstFile),
+        modelObj: targetModelObj,
+        params: resolveModelParams(globalParams, perModelOverrides[firstFile] || targetModelObj.launchParams, targetModelObj),
         host,
         port
       });
@@ -822,7 +831,7 @@ class LlamaManager extends EventEmitter {
         break;
       }
       const modelObj = allModels.find(m => m.filename === filename);
-      const desiredNorm = resolveModelParams(globalParams, perModelOverrides[filename] || modelObj?.launchParams, filename);
+      const desiredNorm = resolveModelParams(globalParams, perModelOverrides[filename] || modelObj?.launchParams, modelObj || filename);
       const desiredSig = buildParamsSignature(desiredNorm);
       const currentSig = this.appliedPresetSignatures.get(alias);
       if (currentSig !== desiredSig || this.dirtyIniAliases.has(alias)) {
@@ -1018,13 +1027,12 @@ class LlamaManager extends EventEmitter {
 
   async stopProcess(child) {
     if (child) {
-      let onClose;
       let timeout;
       let forceKill;
-      const closed = new Promise(resolve => {
-        onClose = resolve;
-        child.once('close', onClose);
-      });
+      const trackedClosed = this.processClosedMap.get(child);
+      const closed = trackedClosed || ((child.exitCode !== null || child.signalCode !== null)
+        ? Promise.resolve()
+        : new Promise(resolve => child.once('close', resolve)));
       const deadline = new Promise((_, reject) => {
         timeout = setTimeout(() => reject(new Error('llama-server 未退出，请重试')), 10000);
       });
@@ -1047,7 +1055,6 @@ class LlamaManager extends EventEmitter {
       } finally {
         clearTimeout(timeout);
         clearTimeout(forceKill);
-        child.off('close', onClose);
       }
     }
 

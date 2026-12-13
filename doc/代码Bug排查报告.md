@@ -18,6 +18,20 @@
 | P2-4 | 聊天通过同源控制台代理发送，停止生成沿用上游取消机制。 |
 | P2-5 | 首次加载清单绑定网关进程，在就绪事件中消费。取消、关闭或启动失败会清理待加载状态。 |
 
+## 补充复查与修复（2026-12-13）
+
+对 `06215b9` 提交后的前后端代码进行复查，确认 2026-12-09/10 报告中的全部问题均已落盘修复，并补充修复了以下 5 处残余/新引入的后端边界问题：
+
+| 位置 | 问题 | 已实施的修改 |
+| --- | --- | --- |
+| `server/index.js` (`/api/download/resume`) | 未传 `token` 且配置中无保存 Token 时，`downloadToken()` 返回 `''` 覆盖了 `resumeDownload` 的 `overrideToken ?? ...` 回退逻辑，导致暂停续传时清空同源任务的临时 Token | 仅当调用方显式传 `token` 或配置存在匹配的已保存 Token 时传入覆盖值，否则传 `undefined` 交由 `resumeDownload` 按同源策略保留原任务 Token |
+| `server/llamaManager.js` (`stopProcess`) | `stopProcess` 在微任务中才挂载 `child.once('close')`，若子进程在此之前已关闭，`closed` 永远不触发并导致 10 秒超时报错 | 在 `startServer` 创建子进程时同步通过 `WeakMap` 预先绑定 `close` Promise，停止时直接复用 |
+| `server/db.js` (`saveUserPresets`, `clearAllUserSettings`) | 使用原始 `BEGIN`/`COMMIT` 而非 `SAVEPOINT` 包装的 `transaction()`，嵌套在外部事务中会报 SQLite 事务嵌套异常 | 统一改用 `transaction()` |
+| `server/index.js`（多处路由） | `GET /api/config` 缺少 `try/catch`；多处 `POST` 路由直接解构 `req.body` 无 `\|\| {}` 保护，空请求体可能返回 500 | 补充 `try/catch` 与 `req.body \|\| {}` 防护 |
+| `server/modelManager.js` (`formatBytes`) | 后端 `formatBytes` 缺少对负数、`NaN`、小于 1 小数及超大字节数的边界防护 | 对齐前端 `formatters.js` 补全非正/非有限数早返回与单位索引钳制 |
+
+**本轮验证（2026-12-13）**：`node --check` 全部后端与工具脚本通过；`python -m py_compile` 与 `tests/download_resume_test.py` 4 项单测全部通过；`npx vite build` 生产构建通过；端到端冒烟测试验证了 `formatBytes`、`launchArgs`、`vramCalculator`、嵌套事务回滚、全部只读/空请求体接口返回码与 `shutdown()` 优雅退出。
+
 **本轮验证**　生产构建与差异格式检查通过。Python 四项回归测试覆盖同版本、换版、错误的部分响应及弱或缺失 ETag，均逐字节检查成品。隔离实例验证了未登录 API/SSE 拒绝访问、外来来源被拒绝、镜像凭据隔离、错误收藏模板回滚、无效批量加载不改库、模型类型推断、重复就绪通知只消费一次，以及 Windows 已登记实例正常交接。真实 GPU 冷启动和跨设备浏览器对话仍待实机验收。
 
 ## 原审查记录

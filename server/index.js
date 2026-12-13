@@ -10,6 +10,7 @@ import { llamaManager } from './llamaManager.js';
 import { 
   getLocalModels, 
   localModelFilename,
+  readGgufMetadata,
   deleteModelFile, 
   openInExplorer, 
   formatBytes,
@@ -184,37 +185,42 @@ function downloadToken(config, endpoint, suppliedToken) {
 
 // 获取系统配置 (包含 SQLite 个人参数与覆盖状态)
 app.get('/api/config', (req, res) => {
-  const { config, overriddenKeys, isCustomized } = getEffectiveConfig();
-  // 检查路径有效性
-  const exeExists = fs.existsSync(trustedExecutable || config.executablePath);
-  const modelsDirExists = fs.existsSync(config.modelsPath);
+  try {
+    const { config, overriddenKeys, isCustomized } = getEffectiveConfig();
+    // 检查路径有效性
+    const exeExists = fs.existsSync(trustedExecutable || config.executablePath);
+    const modelsDirExists = fs.existsSync(config.modelsPath);
 
-  const detectedExe = searchForLlamaServer();
-  const detectedModels = searchForModelsDir();
+    const detectedExe = searchForLlamaServer();
+    const detectedModels = searchForModelsDir();
 
-  res.json({
-    success: true,
-    config: publicConfig(config),
-    isCustomized,
-    overriddenKeys,
-    detected: {
-      executablePath: detectedExe,
-      modelsPath: detectedModels
-    },
-    validation: {
-      exeExists,
-      modelsDirExists
-    }
-  });
+    res.json({
+      success: true,
+      config: publicConfig(config),
+      isCustomized,
+      overriddenKeys,
+      detected: {
+        executablePath: detectedExe,
+        modelsPath: detectedModels
+      },
+      validation: {
+        exeExists,
+        modelsDirExists
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
 });
 
 // 保存用户个人配置 (写入 SQLite 易变参数，不污染 JSON 初始文件)
 app.post('/api/config', (req, res) => {
   try {
-    if (req.body.executablePath !== undefined && req.body.executablePath !== getEffectiveConfig().config.executablePath) {
-      checkedExecutable(req.body.executablePath);
+    const body = req.body || {};
+    if (body.executablePath !== undefined && body.executablePath !== getEffectiveConfig().config.executablePath) {
+      checkedExecutable(body.executablePath);
     }
-    const { config, overriddenKeys, isCustomized } = saveUserConfig(req.body);
+    const { config, overriddenKeys, isCustomized } = saveUserConfig(body);
     res.json({ 
       success: true, 
       message: '个人配置已成功保存至 SQLite 存储', 
@@ -377,11 +383,12 @@ app.post('/api/models/meta', async (req, res) => {
       return res.status(400).json({ success: false, error: '请指定模型文件名' });
     }
     saveModelMetadata(filename, { isHidden, isBroken, customName, description, tags, launchParams });
-    if (launchParams && typeof launchParams === 'object') {
-      llamaManager.markModelParamsUpdated(filename, launchParams);
-    }
     const { config } = getEffectiveConfig();
     const result = await getLocalModels(config.modelsPath);
+    if (launchParams && typeof launchParams === 'object') {
+      const targetModelObj = (result.models || []).find(m => m.filename === filename);
+      llamaManager.markModelParamsUpdated(targetModelObj || filename, launchParams);
+    }
     res.json({
       success: true,
       message: '模型元数据已成功更新',
@@ -396,7 +403,7 @@ app.post('/api/models/meta', async (req, res) => {
 app.post('/api/models/open-folder', async (req, res) => {
   try {
     const { config } = getEffectiveConfig();
-    const target = req.body.path || config.modelsPath;
+    const target = req.body?.path || config.modelsPath;
     await openInExplorer(target);
     res.json({ success: true });
   } catch (e) {
@@ -505,12 +512,15 @@ app.post('/api/server/start', async (req, res) => {
         if (!path.isAbsolute(targetFile)) throw err;
         baseName = path.basename(modelPath);
       }
+      const ggufMeta = readGgufMetadata(modelPath);
+      const singleModelObj = { filename: baseName, ggufMeta };
       const result = await llamaManager.startServer({
         mode: 'single',
         executablePath: executable,
         modelPath,
         modelFilename: baseName,
-        params: resolveModelParams(config.launchParams, params || getModelMetadata(baseName)?.launchParams, baseName),
+        modelObj: singleModelObj,
+        params: resolveModelParams(config.launchParams, params || getModelMetadata(baseName)?.launchParams, singleModelObj),
         host,
         port
       });
@@ -691,7 +701,7 @@ app.get('/api/bookmarks', jsonRoute((req, res) => {
 
 app.post('/api/bookmarks', async (req, res) => {
   try {
-    const bookmark = req.body;
+    const bookmark = req.body || {};
     if (!bookmark.repoId || !bookmark.filename) {
       return res.status(400).json({ success: false, error: '缺少 repoId 或 filename' });
     }
@@ -753,7 +763,7 @@ app.post('/api/bookmarks/reset', (req, res) => {
 // HuggingFace 智能链接解析
 app.post('/api/hf/parse', (req, res) => {
   try {
-    const { input } = req.body;
+    const { input } = req.body || {};
     const parsed = parseHfInput(input);
     res.json({ success: true, parsed });
   } catch (e) {
@@ -775,7 +785,7 @@ app.post('/api/download/start', async (req, res) => {
       localDir = config.modelsPath,
       endpoint = config.hfMirror || 'https://hf-mirror.com',
       token: suppliedToken
-    } = req.body;
+    } = req.body || {};
 
     const job = await hfDownloader.startDownload({
       repoId,
@@ -793,7 +803,7 @@ app.post('/api/download/start', async (req, res) => {
 
 app.post('/api/download/cancel', async (req, res) => {
   try {
-    const { jobId } = req.body;
+    const { jobId } = req.body || {};
     const result = await hfDownloader.cancelDownload(jobId);
     res.json(result);
   } catch (e) {
@@ -804,7 +814,7 @@ app.post('/api/download/cancel', async (req, res) => {
 // 暂停下载
 app.post('/api/download/pause', async (req, res) => {
   try {
-    const { jobId } = req.body;
+    const { jobId } = req.body || {};
     const result = await hfDownloader.pauseDownload(jobId);
     res.json(result);
   } catch (e) {
@@ -816,8 +826,13 @@ app.post('/api/download/pause', async (req, res) => {
 app.post('/api/download/resume', async (req, res) => {
   try {
     const { config } = getEffectiveConfig();
-    const { jobId, endpoint = config.hfMirror, token } = req.body;
-    const result = await hfDownloader.resumeDownload(jobId, endpoint, downloadToken(config, endpoint, token));
+    const { jobId, endpoint, token } = req.body || {};
+    const targetEndpoint = endpoint || config.hfMirror || 'https://hf-mirror.com';
+    // 仅当调用方显式传 token，或配置中保存了匹配同源的 token 时才覆盖；否则传 undefined 保留原任务的同源临时 token
+    const resolvedToken = token !== undefined
+      ? downloadToken(config, targetEndpoint, token)
+      : (downloadToken(config, targetEndpoint, undefined) || undefined);
+    const result = await hfDownloader.resumeDownload(jobId, endpoint || undefined, resolvedToken);
     res.json(result);
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
@@ -827,7 +842,7 @@ app.post('/api/download/resume', async (req, res) => {
 // 删除任务 (可选是否清除磁盘临时文件)
 app.post('/api/download/delete', async (req, res) => {
   try {
-    const { jobId, deleteFile = true } = req.body;
+    const { jobId, deleteFile = true } = req.body || {};
     const result = await hfDownloader.deleteJob(jobId, deleteFile);
     res.json(result);
   } catch (e) {

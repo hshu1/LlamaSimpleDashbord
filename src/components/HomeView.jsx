@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { resolveModelParams } from '../utils/launchArgs.js';
+import { getModelCapabilities, normalizeModelParams, resolveModelParams } from '../utils/launchArgs.js';
 import { copyText } from '../utils/clipboard.js';
 import { 
   Play, 
@@ -254,15 +254,26 @@ export default function HomeView({
   const [draftParamsByModel, setDraftParamsByModel] = useState({});
   const [checkedModels, setCheckedModels] = useState([]);
 
-  // 根据模型解析其默认/历史专属参数（自动区分 Embedding 与 Rerank，且不被全局 launchParams 污染）
+  // 获取当前选中的模型对象
+  const currentModelObj = useMemo(() => {
+    return models.find(m => m.filename === selectedModel) || null;
+  }, [models, selectedModel]);
+
+  // 根据模型解析其默认/历史专属参数（自动区分 Embedding 与 Rerank，并按模型能力清洗不支持项）
   const resolveParamsForModel = useCallback((filename, modelsSource = models) => {
     const modelObj = modelsSource.find(m => m.filename === filename);
-    return resolveModelParams(config?.launchParams, modelObj?.launchParams, filename);
+    return resolveModelParams(config?.launchParams, modelObj?.launchParams, modelObj || filename);
   }, [models, config?.launchParams]);
 
   const getParamsForModel = useCallback(filename => Object.hasOwn(draftParamsByModel, filename)
     ? draftParamsByModel[filename] : resolveParamsForModel(filename), [draftParamsByModel, resolveParamsForModel]);
   const params = useMemo(() => getParamsForModel(selectedModel), [getParamsForModel, selectedModel]);
+
+  // 当前焦点模型的参数支持能力（驱动不支持项置灰禁用与提示）
+  const modelCapabilities = useMemo(
+    () => getModelCapabilities(currentModelObj || selectedModel, params),
+    [currentModelObj, selectedModel, params.flashAttn]
+  );
 
   const hasDraft = Object.hasOwn(draftParamsByModel, selectedModel);
   const selectedPresetId = hasDraft ? presetByModel[selectedModel] : null;
@@ -291,11 +302,6 @@ export default function HomeView({
     }).catch(e => console.warn('获取预设方案列表失败:', e));
     return () => { active = false; };
   }, [selectedModel, config?.hideOfficialPresets, presetRevision, presetResetVersion]);
-
-  // 获取当前选中的模型对象
-  const currentModelObj = useMemo(() => {
-    return models.find(m => m.filename === selectedModel) || null;
-  }, [models, selectedModel]);
 
   // 是否显示已隐藏模型
   const [showHiddenModels, setShowHiddenModels] = useState(false);
@@ -372,6 +378,9 @@ export default function HomeView({
     return estimateFullContextVram({
       modelSizeBytes: currentModelObj?.sizeBytes || currentModelObj?.size || 0,
       modelFilename: currentModelObj?.filename || '',
+      numLayers: currentModelObj?.ggufMeta?.blockCount ?? null,
+      numKvHeads: currentModelObj?.ggufMeta?.kvHeadCount ?? null,
+      headDim: currentModelObj?.ggufMeta?.headDim || 128,
       ...params
     });
   }, [currentModelObj, params]);
@@ -459,21 +468,22 @@ export default function HomeView({
     if (!isRouterMode || selectedModelStatus !== 'loaded') return false;
     const applied = routerModelsMap.get(selectedModel)?.params;
     if (!applied) return false;
+    const effective = normalizeModelParams(params, currentModelObj || selectedModel);
     return (
-      Number(applied.nGpuLayers) !== Number(params.nGpuLayers) ||
-      Number(applied.ctxSize) !== Number(params.ctxSize) ||
-      Number(applied.batchSize ?? 2048) !== Number(params.batchSize ?? 2048) ||
-      Number(applied.threads ?? 8) !== Number(params.threads ?? 8) ||
-      Number(applied.parallel ?? 1) !== Number(params.parallel ?? 1) ||
-      Boolean(applied.flashAttn) !== Boolean(params.flashAttn) ||
-      (applied.cacheTypeK || 'f16') !== (params.cacheTypeK || 'f16') ||
-      (applied.cacheTypeV || 'f16') !== (params.cacheTypeV || 'f16') ||
-      Boolean(applied.mcpProxy) !== Boolean(params.mcpProxy) ||
-      Boolean(applied.embeddings) !== Boolean(params.embeddings) ||
-      Boolean(applied.reranking) !== Boolean(params.reranking) ||
-      (applied.extraArgs || '').trim() !== (params.extraArgs || '').trim()
+      Number(applied.nGpuLayers) !== Number(effective.nGpuLayers) ||
+      Number(applied.ctxSize) !== Number(effective.ctxSize) ||
+      Number(applied.batchSize ?? 2048) !== Number(effective.batchSize ?? 2048) ||
+      Number(applied.threads ?? 8) !== Number(effective.threads ?? 8) ||
+      Number(applied.parallel ?? 1) !== Number(effective.parallel ?? 1) ||
+      Boolean(applied.flashAttn) !== Boolean(effective.flashAttn) ||
+      (applied.cacheTypeK || 'f16') !== (effective.cacheTypeK || 'f16') ||
+      (applied.cacheTypeV || 'f16') !== (effective.cacheTypeV || 'f16') ||
+      Boolean(applied.mcpProxy) !== Boolean(effective.mcpProxy) ||
+      Boolean(applied.embeddings) !== Boolean(effective.embeddings) ||
+      Boolean(applied.reranking) !== Boolean(effective.reranking) ||
+      (applied.extraArgs || '').trim() !== (effective.extraArgs || '').trim()
     );
-  }, [isRouterMode, selectedModelStatus, routerModelsMap, selectedModel, params]);
+  }, [isRouterMode, selectedModelStatus, routerModelsMap, selectedModel, currentModelObj, params]);
 
   // 参数面板锁定条件：仅在传统单模型运行中，或当前焦点模型正处于 loading 过程中才锁定
   const isParamLocked = (!isRouterMode && isRunning) || selectedModelStatus === 'loading';
@@ -511,14 +521,12 @@ export default function HomeView({
     });
   }, [models, selectedModel]);
 
-  // 选择预设方案（若预设未显式指定 embeddings/reranking，则保留当前模型的类型勾选）
+  // 选择预设方案（按当前模型能力自动清洗不支持参数，避免污染专属模型类型）
   const handleApplyPreset = (preset) => {
-    setParams((prev) => ({
+    setParams((prev) => normalizeModelParams({
       ...prev,
-      ...preset.params,
-      embeddings: preset.params?.embeddings !== undefined ? Boolean(preset.params.embeddings) : Boolean(prev.embeddings),
-      reranking: preset.params?.reranking !== undefined ? Boolean(preset.params.reranking) : Boolean(prev.reranking)
-    }), preset.id);
+      ...preset.params
+    }, currentModelObj || selectedModel), preset.id);
   };
 
   // 保存自定义方案 (新建或更新)
@@ -619,7 +627,7 @@ export default function HomeView({
 
   // 激活新建自定义方案模式 (载入默认参数并在预设栏高亮选中新建框)
   const handleSelectNewCustom = () => {
-    setParams({
+    setParams(normalizeModelParams({
       nGpuLayers: 99,
       ctxSize: 8000,
       batchSize: 2048,
@@ -630,14 +638,16 @@ export default function HomeView({
       cacheTypeV: 'f16',
       mcpProxy: false,
       embeddings: false,
+      reranking: false,
       extraArgs: ''
-    }, '__new_custom__');
+    }, currentModelObj || selectedModel), '__new_custom__');
   };
 
   const normalizeLoadParams = (launchParams, filename) => {
     const ctxSize = Number(launchParams.ctxSize);
     if (Number.isInteger(ctxSize) && ctxSize >= 1 && ctxSize <= 10000000) {
-      return { ...launchParams, ctxSize };
+      const modelObj = models.find(m => m.filename === filename);
+      return normalizeModelParams({ ...launchParams, ctxSize }, modelObj || filename);
     }
     addToast?.({
       type: 'warning', title: '上下文窗口无效',
@@ -2104,11 +2114,21 @@ export default function HomeView({
 
               {/* 2. 上下文窗口大小 (-c / --ctx-size)，支持 1 ~ 10,000,000 任意正整数自定义 */}
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '6px' }}>
                   <label className="input-label" style={{ margin: 0, fontSize: '11.5px', fontWeight: 600 }}>上下文窗口 (-c / --ctx-size):</label>
-                  <span style={{ color: 'var(--primary)', fontWeight: 700, fontSize: '12px' }}>
-                    {Number(params.ctxSize) >= 1000 ? `${(Number(params.ctxSize) / 1000).toFixed(Number(params.ctxSize) % 1000 === 0 ? 0 : 1)}K` : params.ctxSize}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                    {modelCapabilities.maxContextLength && (
+                      <span
+                        style={{ fontSize: '9.5px', color: 'var(--text-dim)', background: 'var(--bg-card)', padding: '0 4px', borderRadius: '3px', border: '1px solid var(--border-color)' }}
+                        title={`该 GGUF 模型原生最大上下文长度为 ${modelCapabilities.maxContextLength.toLocaleString()} tokens`}
+                      >
+                        原生上限 {modelCapabilities.maxContextLength >= 1024 ? `${Math.round(modelCapabilities.maxContextLength / 1024)}K` : modelCapabilities.maxContextLength}
+                      </span>
+                    )}
+                    <span style={{ color: 'var(--primary)', fontWeight: 700, fontSize: '12px' }}>
+                      {Number(params.ctxSize) >= 1000 ? `${(Number(params.ctxSize) / 1000).toFixed(Number(params.ctxSize) % 1000 === 0 ? 0 : 1)}K` : params.ctxSize}
+                    </span>
+                  </div>
                 </div>
                 <input
                   type="number"
@@ -2129,49 +2149,75 @@ export default function HomeView({
                   style={{ fontSize: '11.5px', padding: '5px 7px' }}
                   title="可输入任意正整数（1 ~ 10,000,000）"
                 />
-                {/* 常用档位快捷选择 */}
+                {/* 常用档位快捷选择（超出模型原生上下文上限的档位自动置灰） */}
                 <div style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
-                  {[4096, 8000, 16384, 32768, 65536, 131072].map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      disabled={isParamLocked}
-                      onClick={() => setParams({ ...params, ctxSize: v })}
-                      style={{
-                        fontSize: '10px',
-                        padding: '1px 6px',
-                        borderRadius: '4px',
-                        border: `1px solid ${params.ctxSize === v ? 'var(--primary)' : 'var(--border-color)'}`,
-                        background: params.ctxSize === v ? 'rgba(14, 165, 233, 0.12)' : 'transparent',
-                        color: params.ctxSize === v ? 'var(--primary)' : 'var(--text-dim)',
-                        cursor: isParamLocked ? 'not-allowed' : 'pointer',
-                        fontWeight: params.ctxSize === v ? 700 : 500
-                      }}
-                    >
-                      {v / 1000}K
-                    </button>
-                  ))}
+                  {[4096, 8000, 16384, 32768, 65536, 131072].map((v) => {
+                    const exceedsNative = Boolean(modelCapabilities.maxContextLength && v > modelCapabilities.maxContextLength);
+                    const btnDisabled = isParamLocked || exceedsNative;
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        disabled={btnDisabled}
+                        onClick={() => !exceedsNative && setParams({ ...params, ctxSize: v })}
+                        style={{
+                          fontSize: '10px',
+                          padding: '1px 6px',
+                          borderRadius: '4px',
+                          border: `1px solid ${params.ctxSize === v && !exceedsNative ? 'var(--primary)' : 'var(--border-color)'}`,
+                          background: exceedsNative ? 'var(--bg-subtle)' : params.ctxSize === v ? 'rgba(14, 165, 233, 0.12)' : 'transparent',
+                          color: exceedsNative ? 'var(--text-dim)' : params.ctxSize === v ? 'var(--primary)' : 'var(--text-dim)',
+                          cursor: btnDisabled ? 'not-allowed' : 'pointer',
+                          opacity: exceedsNative ? 0.4 : 1,
+                          textDecoration: exceedsNative ? 'line-through' : 'none',
+                          fontWeight: params.ctxSize === v && !exceedsNative ? 700 : 500
+                        }}
+                        title={exceedsNative ? `超出该模型原生上下文上限 (${modelCapabilities.maxContextLength.toLocaleString()})` : `设置为 ${v.toLocaleString()} tokens`}
+                      >
+                        {v / 1000}K
+                      </button>
+                    );
+                  })}
                 </div>
+                {modelCapabilities.maxContextLength && Number(params.ctxSize) > modelCapabilities.maxContextLength && (
+                  <div style={{ fontSize: '10px', color: 'var(--c-amber)', marginTop: '3px' }}>
+                    ⚠️ 当前设置超出该模型原生上下文上限 ({modelCapabilities.maxContextLength.toLocaleString()})，运行可能截断或退化
+                  </div>
+                )}
               </div>
 
               {/* 3. Flash Attention 闪光注意力 (-fa on) */}
-              <label style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: isParamLocked ? 'not-allowed' : 'pointer',
-                fontSize: '11.5px',
-                color: 'var(--text-main)',
-                fontWeight: 600
-              }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  cursor: (isParamLocked || !modelCapabilities.flashAttn.supported) ? 'not-allowed' : 'pointer',
+                  fontSize: '11.5px',
+                  color: modelCapabilities.flashAttn.supported ? 'var(--text-main)' : 'var(--text-dim)',
+                  opacity: modelCapabilities.flashAttn.supported ? 1 : 0.5,
+                  fontWeight: 600
+                }}
+                title={modelCapabilities.flashAttn.reason || '启用 Flash Attention 可降低长上下文显存缓冲区占用，且为量化 KV Cache V 的前置条件'}
+              >
                 <input
                   type="checkbox"
-                  checked={params.flashAttn}
-                  onChange={(e) => setParams({ ...params, flashAttn: e.target.checked })}
-                  disabled={isParamLocked}
+                  checked={modelCapabilities.flashAttn.supported ? Boolean(params.flashAttn) : false}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setParams({
+                      ...params,
+                      flashAttn: checked,
+                      ...(!checked ? { cacheTypeV: 'f16' } : {})
+                    });
+                  }}
+                  disabled={isParamLocked || !modelCapabilities.flashAttn.supported}
                   style={{ width: '15px', height: '15px', accentColor: 'var(--primary)' }}
                 />
                 <span>启用 Flash Attention 闪光注意力 (-fa on)</span>
+                {!modelCapabilities.flashAttn.supported && (
+                  <span style={{ fontSize: '9.5px', color: 'var(--text-dim)', fontWeight: 500 }}>(当前架构不支持)</span>
+                )}
               </label>
             </div>
 
@@ -2234,16 +2280,28 @@ export default function HomeView({
                 </select>
               </div>
 
-              {/* KV Cache K & V 量化 (并排双列) */}
+              {/* KV Cache K & V 量化 (并排双列，不支持或未开启 FlashAttn 时置灰) */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                <div>
-                  <label className="input-label" style={{ marginBottom: '3px', fontSize: '11px' }}>KV Cache K:</label>
+                <div
+                  style={{ opacity: modelCapabilities.cacheTypeK.supported ? 1 : 0.48 }}
+                  title={modelCapabilities.cacheTypeK.reason || '设置 KV Cache K 量化格式以节省显存'}
+                >
+                  <label className="input-label" style={{ marginBottom: '3px', fontSize: '11px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                    <span>KV Cache K:</span>
+                    {!modelCapabilities.cacheTypeK.supported && (
+                      <span style={{ fontSize: '9.5px', color: 'var(--text-dim)', fontWeight: 500 }}>不适用</span>
+                    )}
+                  </label>
                   <select
-                    value={params.cacheTypeK}
+                    value={modelCapabilities.cacheTypeK.supported ? params.cacheTypeK : 'f16'}
                     onChange={(e) => setParams({ ...params, cacheTypeK: e.target.value })}
-                    disabled={isParamLocked}
+                    disabled={isParamLocked || !modelCapabilities.cacheTypeK.supported}
                     className="input-select"
-                    style={{ fontSize: '11px', padding: '4px 5px' }}
+                    style={{
+                      fontSize: '11px',
+                      padding: '4px 5px',
+                      cursor: (isParamLocked || !modelCapabilities.cacheTypeK.supported) ? 'not-allowed' : 'pointer'
+                    }}
                   >
                     <option value="f16">f16 (标准)</option>
                     <option value="q8_0">q8_0 (8-bit)</option>
@@ -2252,14 +2310,28 @@ export default function HomeView({
                   </select>
                 </div>
 
-                <div>
-                  <label className="input-label" style={{ marginBottom: '3px', fontSize: '11px' }}>KV Cache V:</label>
+                <div
+                  style={{ opacity: modelCapabilities.cacheTypeV.supported ? 1 : 0.48 }}
+                  title={modelCapabilities.cacheTypeV.reason || '设置 KV Cache V 量化格式以节省显存'}
+                >
+                  <label className="input-label" style={{ marginBottom: '3px', fontSize: '11px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                    <span>KV Cache V:</span>
+                    {!modelCapabilities.cacheTypeV.supported && (
+                      <span style={{ fontSize: '9.5px', color: 'var(--text-dim)', fontWeight: 500 }}>
+                        {modelCapabilities.cacheTypeV.requiresFlashAttn ? '需先开 -fa' : '不适用'}
+                      </span>
+                    )}
+                  </label>
                   <select
-                    value={params.cacheTypeV}
+                    value={modelCapabilities.cacheTypeV.supported ? params.cacheTypeV : 'f16'}
                     onChange={(e) => setParams({ ...params, cacheTypeV: e.target.value })}
-                    disabled={isParamLocked}
+                    disabled={isParamLocked || !modelCapabilities.cacheTypeV.supported}
                     className="input-select"
-                    style={{ fontSize: '11px', padding: '4px 5px' }}
+                    style={{
+                      fontSize: '11px',
+                      padding: '4px 5px',
+                      cursor: (isParamLocked || !modelCapabilities.cacheTypeV.supported) ? 'not-allowed' : 'pointer'
+                    }}
                   >
                     <option value="f16">f16 (标准)</option>
                     <option value="q8_0">q8_0 (8-bit)</option>
@@ -2269,47 +2341,93 @@ export default function HomeView({
                 </div>
               </div>
 
-              {/* MCP 代理 & RAG 向量嵌入 (复选框组) */}
+              {/* MCP 代理 & RAG 向量嵌入 & Rerank 精排 (按模型类型能力自动置灰或锁定) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isParamLocked ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    cursor: (isParamLocked || !modelCapabilities.mcpProxy.supported) ? 'not-allowed' : 'pointer',
+                    fontSize: '11.5px',
+                    color: modelCapabilities.mcpProxy.supported ? 'var(--text-main)' : 'var(--text-dim)',
+                    opacity: modelCapabilities.mcpProxy.supported ? 1 : 0.48
+                  }}
+                  title={modelCapabilities.mcpProxy.reason || '开启 WebUI MCP CORS 代理以支持对话智能体工具调用'}
+                >
                   <input
                     type="checkbox"
-                    checked={params.mcpProxy}
+                    checked={modelCapabilities.mcpProxy.supported ? Boolean(params.mcpProxy) : false}
                     onChange={(e) => setParams({ ...params, mcpProxy: e.target.checked })}
-                    disabled={isParamLocked}
+                    disabled={isParamLocked || !modelCapabilities.mcpProxy.supported}
                     style={{ width: '14px', height: '14px', accentColor: 'var(--primary)' }}
                   />
                   <span>WebUI MCP 代理支持 (--webui-mcp-proxy)</span>
+                  {!modelCapabilities.mcpProxy.supported && (
+                    <span style={{ fontSize: '9.5px', color: 'var(--text-dim)' }}>(不支持)</span>
+                  )}
                 </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isParamLocked ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    cursor: (isParamLocked || !modelCapabilities.embeddings.supported || modelCapabilities.embeddings.forced) ? 'not-allowed' : 'pointer',
+                    fontSize: '11.5px',
+                    color: modelCapabilities.embeddings.supported ? 'var(--text-main)' : 'var(--text-dim)',
+                    opacity: modelCapabilities.embeddings.forced ? 0.78 : modelCapabilities.embeddings.supported ? 1 : 0.48
+                  }}
+                  title={modelCapabilities.embeddings.reason}
+                >
                   <input
                     type="checkbox"
-                    checked={Boolean(params.embeddings)}
+                    checked={modelCapabilities.embeddings.forced ? true : (modelCapabilities.embeddings.supported && Boolean(params.embeddings))}
                     onChange={(e) => setParams({
                       ...params,
                       embeddings: e.target.checked,
                       reranking: e.target.checked ? false : params.reranking
                     })}
-                    disabled={isParamLocked}
+                    disabled={isParamLocked || !modelCapabilities.embeddings.supported || modelCapabilities.embeddings.forced}
                     style={{ width: '14px', height: '14px', accentColor: 'var(--primary)' }}
                   />
                   <span>启用 RAG 向量嵌入接口 (--embeddings)</span>
+                  {modelCapabilities.embeddings.forced ? (
+                    <span style={{ fontSize: '9.5px', color: 'var(--c-purple, var(--primary))', fontWeight: 600 }}>(已自动锁定)</span>
+                  ) : !modelCapabilities.embeddings.supported && (
+                    <span style={{ fontSize: '9.5px', color: 'var(--text-dim)' }}>(仅向量模型支持)</span>
+                  )}
                 </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: isParamLocked ? 'not-allowed' : 'pointer', fontSize: '11.5px' }}>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    cursor: (isParamLocked || !modelCapabilities.reranking.supported || modelCapabilities.reranking.forced) ? 'not-allowed' : 'pointer',
+                    fontSize: '11.5px',
+                    color: modelCapabilities.reranking.supported ? 'var(--text-main)' : 'var(--text-dim)',
+                    opacity: modelCapabilities.reranking.forced ? 0.78 : modelCapabilities.reranking.supported ? 1 : 0.48
+                  }}
+                  title={modelCapabilities.reranking.reason}
+                >
                   <input
                     type="checkbox"
-                    checked={Boolean(params.reranking)}
+                    checked={modelCapabilities.reranking.forced ? true : (modelCapabilities.reranking.supported && Boolean(params.reranking))}
                     onChange={(e) => setParams({
                       ...params,
                       reranking: e.target.checked,
                       embeddings: e.target.checked ? false : params.embeddings
                     })}
-                    disabled={isParamLocked}
+                    disabled={isParamLocked || !modelCapabilities.reranking.supported || modelCapabilities.reranking.forced}
                     style={{ width: '14px', height: '14px', accentColor: 'var(--c-amber)' }}
                   />
                   <span>启用 Rerank 精排重排接口 (--reranking)</span>
+                  {modelCapabilities.reranking.forced ? (
+                    <span style={{ fontSize: '9.5px', color: 'var(--c-amber)', fontWeight: 600 }}>(已自动锁定)</span>
+                  ) : !modelCapabilities.reranking.supported && (
+                    <span style={{ fontSize: '9.5px', color: 'var(--text-dim)' }}>(仅重排模型支持)</span>
+                  )}
                 </label>
               </div>
 

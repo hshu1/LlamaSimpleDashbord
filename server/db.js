@@ -245,14 +245,9 @@ export function getAllUserSettings() {
  */
 export function clearAllUserSettings() {
   const db = getDb();
-  db.exec('BEGIN');
-  try {
+  transaction(() => {
     db.exec('DELETE FROM user_settings; DELETE FROM presets;');
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 // ----------------- 个人预设 (presets) 接口 -----------------
@@ -421,16 +416,11 @@ export function saveUserPresets(presets) {
   }
 
   const db = getDb();
-  db.exec('BEGIN');
-  try {
+  transaction(() => {
     db.exec('DELETE FROM presets WHERE is_custom = 0');
     // 配置快照可能只包含当前模型的预设，保留未随快照提交的条目。
     for (const preset of byId.values()) saveUserPreset(preset);
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /**
