@@ -5,13 +5,13 @@ import {
   CheckCircle2, 
   AlertCircle, 
   FolderOpen, 
-  Terminal, 
   Code, 
   Copy, 
   ExternalLink, 
   ShieldCheck, 
   Globe,
   Sparkles,
+  Download,
   RefreshCw,
   FolderSearch,
   FileCode,
@@ -29,7 +29,65 @@ import { api } from '../api/client.js';
 import { copyText } from '../utils/clipboard.js';
 import FileBrowserModal from './FileBrowserModal.jsx';
 
+import { modelAlias, runningAlias } from '../utils/modelNames.js';
+
+function EnvironmentSummary({ result }) {
+  const { hardware, backend, label } = result;
+  const device = backend?.devices?.[0]?.split(' · ').pop()
+    .replace(/^NVIDIA (GeForce )?/, '').replace(/ Laptop GPU$/, ' Laptop');
+  const runtime = backend?.runtime || label;
+  const summary = device
+    ? [device, hardware?.cuda && '驱动支持 CUDA ' + hardware.cuda, runtime && '所选 ' + runtime].filter(Boolean).join(' · ')
+    : backend?.verified ? 'CPU 模式 · ' + hardware?.cpu : 'llama-server ' + result.version;
+  return (
+    <span role="status" style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
+      <CheckCircle2 size={15} style={{ color: 'var(--c-emerald)', flexShrink: 0 }} />
+      <span>{result.installed ? '已安装' : '检测通过'} · {summary}</span>
+    </span>
+  );
+}
+
+function EnvironmentDetails({ result }) {
+  const { hardware, backend, label, available, reason } = result;
+  if (!hardware) return null;
+  const hasDevices = backend?.devices.length > 0;
+  const deviceStatus = hasDevices ? backend.devices.join('、')
+    : backend?.verified ? '未列出 GPU 设备，使用 CPU' : '未能确认计算设备';
+  const runtime = label || backend?.runtime || (hasDevices ? '已安装的加速版本'
+    : backend?.verified ? 'CPU' : '版本类型未知');
+  const rows = [
+    result.version && ['llama-server', result.version],
+    result.executablePath && ['检测路径', result.executablePath],
+    ['处理器', hardware.cpu],
+    ['显示适配器', hardware.cards.length ? hardware.cards.map(card =>
+      card.name + (card.memory ? ' · ' + card.memory : '')).join('、') : '未检测到显卡或无法读取设备信息'],
+    ['NVIDIA 驱动', hardware.driver || '未检测到可用的 NVIDIA 驱动'],
+    ['驱动支持的 CUDA', hardware.cuda || '未检测到'],
+    available?.length && ['可选 CUDA 包', available.join('、')],
+    (backend || label) && [backend ? '所选程序版本' : '已选安装包', runtime],
+    backend && ['可用计算设备', deviceStatus]
+  ].filter(Boolean);
+  return (
+    <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+      <dl style={{ display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', gap: '5px 16px', margin: 0 }}>
+        {rows.map(([key, value]) => <React.Fragment key={key}>
+          <dt style={{ color: 'var(--text-muted)' }}>{key}</dt>
+          <dd style={{ margin: 0, fontWeight: 500 }}>{value}</dd>
+        </React.Fragment>)}
+      </dl>
+      <div style={{ color: 'var(--text-muted)', marginTop: 8 }}>
+        {reason || (backend ? '检测所选程序。更改启动路径后请保存个人配置。' : '')}
+        {!reason && (hardware.cuda ? ' 点击安装后优先选不高于驱动报告版本的 CUDA 包，找不到时选纯 CPU 版。'
+          : ' 点击安装后将选择纯 CPU 版，无需 CUDA。')}
+      </div>
+    </div>
+  );
+}
+
 export default function SettingsModal({
+  models = [],
+  serverStatus,
+  onEnvironmentReady,
   isOpen,
   onClose,
   config,
@@ -40,7 +98,12 @@ export default function SettingsModal({
   onOpenFolder,
   addToast
 }) {
-  const [activeTab, setActiveTab] = useState('core'); // 'core' | 'api'
+  const [activeTab, setActiveTab] = useState('core');
+  const [showDetails, setShowDetails] = useState(false);
+  const [environment, setEnvironment] = useState({ state: 'idle' });
+  const checking = environment.state === 'running';
+  const refreshedPath = React.useRef(null);
+  const checkGeneration = React.useRef(0);
   const [formData, setFormData] = useState({
     theme: 'system',
     executablePath: '',
@@ -58,6 +121,11 @@ export default function SettingsModal({
     }
   });
 
+  const [pathCheck, setPathCheck] = useState(null);
+  const pathMissing = !formData.executablePath.trim() || (pathCheck?.path === formData.executablePath
+    ? !pathCheck.exists
+    : formData.executablePath === config?.executablePath && configMeta.exeExists === false);
+
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [detecting, setDetecting] = useState(false);
@@ -74,7 +142,18 @@ export default function SettingsModal({
   });
 
   useEffect(() => {
+    if (refreshedPath.current) {
+      const preserveDraft = isOpen && config?.executablePath === refreshedPath.current;
+      refreshedPath.current = null;
+      if (preserveDraft) return;
+    }
     if (isOpen && config) {
+      checkGeneration.current++;
+      setEnvironment(prev => {
+        if (prev.installing) return prev;
+        const path = prev.executablePath ?? prev.requested;
+        return prev.state === 'running' || (path !== undefined && path !== config.executablePath) ? { state: 'idle' } : prev;
+      });
       setFormData({
         theme: config.theme || theme || 'system',
         executablePath: config.executablePath || '',
@@ -110,68 +189,73 @@ export default function SettingsModal({
     }
   };
 
-  // 选择 llama-server.exe 文件
-  const handleSelectExecutable = async () => {
+  const [picking, setPicking] = useState(null);
+  useEffect(() => {
+    if (isOpen && activeTab === 'core') api.preparePicker().catch(() => {});
+  }, [isOpen, activeTab]);
+
+  const selectPath = async mode => {
+    if (picking) return;
+    const file = mode === 'file';
+    const targetField = file ? 'executablePath' : 'modelsPath';
+    const initialPath = formData[targetField] || '';
+    const title = file ? '选择 llama-server.exe 可执行文件' : '选择本地 GGUF 模型存储目录';
+    setPicking(mode);
     try {
-      const res = await api.selectFile({
-        title: '选择 llama-server.exe 可执行文件',
-        filter: '可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*',
-        initialPath: formData.executablePath || ''
-      });
-      if (res.success && res.path) {
-        setFormData(prev => ({ ...prev, executablePath: res.path }));
-        addToast?.({ type: 'success', title: '已选择文件', message: res.path });
-      } else if (res.error) {
-        setBrowserModal({
-          isOpen: true,
-          mode: 'file',
-          title: '浏览选择 llama-server.exe 文件',
-          initialPath: formData.executablePath || '',
-          filterExt: '.exe',
-          targetField: 'executablePath'
-        });
+      const result = file ? await api.selectFile({ title, initialPath }) : await api.selectFolder({ title, initialPath });
+      if (result.busy) {
+        addToast?.({ type: 'info', title: '已有选择窗口', message: '请先完成或取消当前选择' });
+      } else if (result.error) {
+        throw new Error(result.error);
+      } else if (result.success && result.path) {
+        if (file) {
+          setPathCheck({ path: result.path, exists: true });
+          setEnvironment({ state: 'idle' });
+        }
+        setFormData(prev => ({ ...prev, [targetField]: result.path }));
+        addToast?.({ type: 'success', title: file ? '已选择文件' : '已选择模型目录', message: result.path });
       }
-    } catch (e) {
-      setBrowserModal({
-        isOpen: true,
-        mode: 'file',
-        title: '浏览选择 llama-server.exe 文件',
-        initialPath: formData.executablePath || '',
-        filterExt: '.exe',
-        targetField: 'executablePath'
-      });
+    } catch {
+      setBrowserModal({ isOpen: true, mode, title, initialPath, filterExt: file ? '.exe' : '', targetField });
+    } finally {
+      setPicking(null);
     }
   };
 
-  // 选择 models 模型存储目录
-  const handleSelectModelsFolder = async () => {
+  const checkEnvironment = async (install = false) => {
+    const generation = ++checkGeneration.current;
+    const stale = () => !install && generation !== checkGeneration.current;
+    setShowDetails(false);
+    setEnvironment({ state: 'running', installing: install, message: '正在检测本地环境…' });
     try {
-      const res = await api.selectFolder({
-        title: '选择本地 GGUF 模型存储目录',
-        initialPath: formData.modelsPath || ''
-      });
-      if (res.success && res.path) {
-        setFormData(prev => ({ ...prev, modelsPath: res.path }));
-        addToast?.({ type: 'success', title: '已选择模型目录', message: res.path });
-      } else if (res.error) {
-        setBrowserModal({
-          isOpen: true,
-          mode: 'folder',
-          title: '浏览选择本地 GGUF 模型存储目录',
-          initialPath: formData.modelsPath || '',
-          filterExt: '',
-          targetField: 'modelsPath'
-        });
+      const selectedPath = formData.executablePath.trim();
+      let result = install ? await api.installEnvironment(selectedPath) : await api.checkEnvironment(selectedPath);
+      while (result.state === 'running') {
+        if (stale()) return;
+        setEnvironment(result);
+        await new Promise(resolve => setTimeout(resolve, 750));
+        result = await api.environmentStatus();
       }
-    } catch (e) {
-      setBrowserModal({
-        isOpen: true,
-        mode: 'folder',
-        title: '浏览选择本地 GGUF 模型存储目录',
-        initialPath: formData.modelsPath || '',
-        filterExt: '',
-        targetField: 'modelsPath'
-      });
+      if (stale()) return;
+      if (result.requested !== selectedPath) {
+        throw new Error('检测结果与所选路径不一致，请重新启动控制台后再检测');
+      }
+      if (result.state === 'missing') setPathCheck({ path: formData.executablePath, exists: false });
+      if (result.state === 'error' || result.state === 'missing') {
+        setEnvironment(result);
+        return;
+      }
+      if (result.state !== 'ready') throw new Error('检测中断，请重试');
+      setFormData(prev => ({ ...prev, executablePath: result.executablePath }));
+      setPathCheck({ path: result.executablePath, exists: true });
+      // 检测草稿路径不刷新已保存的配置，避免覆盖用户的其他输入。
+      if (install || !selectedPath) {
+        refreshedPath.current = result.executablePath;
+        await onEnvironmentReady();
+      }
+      setEnvironment(result);
+    } catch (err) {
+      if (!stale()) setEnvironment({ state: 'error', message: err.message });
     }
   };
 
@@ -202,6 +286,10 @@ export default function SettingsModal({
       if (res && res.success && res.detected) {
         const { executablePath, modelsPath } = res.detected;
         const { exeExists, modelsDirExists } = res.validation || {};
+        if (typeof exeExists === 'boolean') {
+          setPathCheck({ path: executablePath, exists: exeExists });
+          if (exeExists || environment.state === 'ready') setEnvironment({ state: 'idle' });
+        }
 
         setFormData(prev => ({
           ...prev,
@@ -269,7 +357,9 @@ export default function SettingsModal({
     : formData.defaultHost;
   const currentEndpoint = `http://${displayHost}:${formData.defaultPort || 8080}`;
 
-  const activeAliasExample = (config?.activeModel || 'Qwen3.8-9B-Q4_K_M.gguf').replace(/\.gguf$/i, '');
+  const exampleFile = serverStatus?.activeModel || config?.activeModel || 'Qwen3.8-9B-Q4_K_M.gguf';
+  const activeAliasExample = runningAlias(serverStatus, exampleFile)
+    || modelAlias(models.find(m => m.filename === exampleFile) || { filename: exampleFile });
 
   const pythonSnippet = `from openai import OpenAI
 
@@ -381,51 +471,24 @@ curl ${currentEndpoint}/v1/chat/completions \\
           }}>
             {/* Tab 导航项 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <button
-                type="button"
-                onClick={() => setActiveTab('core')}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                  padding: '10px 12px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '13px',
-                  fontWeight: activeTab === 'core' ? 600 : 500,
-                  background: activeTab === 'core' ? 'var(--primary)' : 'transparent',
-                  color: activeTab === 'core' ? '#FFFFFF' : 'var(--text-muted)',
-                  textAlign: 'left',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                <FolderOpen size={16} />
-                <span>核心与路径配置</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('api')}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                  padding: '10px 12px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '13px',
-                  fontWeight: activeTab === 'api' ? 600 : 500,
-                  background: activeTab === 'api' ? 'var(--primary)' : 'transparent',
-                  color: activeTab === 'api' ? '#FFFFFF' : 'var(--text-muted)',
-                  textAlign: 'left',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                <Globe size={16} />
-                <span>API 接口与接入</span>
-              </button>
+              {[
+                ['core', FolderOpen, '运行环境与目录'],
+                ['service', Monitor, '服务监听与网络'],
+                ['api', Globe, 'API 接口与接入']
+              ].map(([id, Icon, label]) => (
+                <button key={id} type="button" onClick={() => setActiveTab(id)}
+                  aria-pressed={activeTab === id}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px',
+                    borderRadius: '6px', border: 'none', cursor: 'pointer', fontSize: '13px',
+                    fontWeight: activeTab === id ? 600 : 500,
+                    background: activeTab === id ? 'var(--primary)' : 'transparent',
+                    color: activeTab === id ? '#FFFFFF' : 'var(--text-muted)'
+                  }}>
+                  <Icon size={16} />
+                  <span>{label}</span>
+                </button>
+              ))}
             </div>
 
             {/* 侧边栏底部状态指示 */}
@@ -452,22 +515,21 @@ curl ${currentEndpoint}/v1/chat/completions \\
 
           {/* 右侧主工作区 */}
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--bg-card)' }}>
-            {activeTab === 'core' && (
+            {activeTab !== 'api' && (
               <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
                 {/* 可滚动表单区域 */}
-                <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div key={activeTab} style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  {activeTab === 'core' ? <>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
                     <div>
-                      <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>系统核心路径与网络参数</h3>
-                      <p style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>
-                        配置 llama-server 执行引擎、本地 GGUF 模型存储库及服务监听端口
-                      </p>
+                      <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>运行环境与目录</h3>
+
                     </div>
 
                     <button
                       type="button"
                       onClick={handleAutoDetect}
-                      disabled={detecting}
+                      disabled={detecting || checking}
                       className="btn btn-secondary"
                       style={{
                         padding: '5px 12px',
@@ -482,24 +544,73 @@ curl ${currentEndpoint}/v1/chat/completions \\
                     </button>
                   </div>
 
+                  <div style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-color)', borderRadius: 8, padding: '9px 12px' }}>
+                    <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 12, lineHeight: 1.5 }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        {environment.state === 'ready' ? <EnvironmentSummary result={environment} />
+                          : environment.state === 'missing'
+                            ? <span role="status" style={{ color: 'var(--c-rose)' }}>{environment.canInstall ? '未找到可用的 llama.cpp，请点击安装或重新选择文件。' : '未找到可用的 llama.cpp，请重新选择文件。'}</span>
+                            : environment.installing ? '安装 llama.cpp' : '仅检测本机显卡、驱动和 llama.cpp。'}
+                      </div>
+                      {environment.hardware && (
+                        <button type="button" className="btn btn-ghost" style={{ fontSize: 12, padding: '4px 6px' }}
+                          aria-expanded={showDetails} onClick={() => setShowDetails(open => !open)}>
+                          {showDetails ? '收起' : '详情'}
+                        </button>
+                      )}
+                      <button type="button" className={environment.canInstall ? 'btn btn-ghost' : 'btn btn-primary'}
+                        style={{ flexShrink: 0, fontSize: 12, padding: '5px 10px' }}
+                        disabled={checking || detecting || saving || resetting || !!picking} onClick={() => checkEnvironment()}>
+                        <RefreshCw size={14} />{checking ? (environment.installing ? '安装中…' : '检测中…') : '环境检测'}
+                      </button>
+                      {(environment.canInstall || (environment.state === 'error' && environment.installing)) && (
+                        <button type="button" className="btn btn-primary" style={{ flexShrink: 0, fontSize: 12, padding: '5px 10px' }}
+                          disabled={detecting || saving || resetting || !!picking} onClick={() => checkEnvironment(true)}
+                          title="从 GitHub 官方发布页下载并安装匹配的 Windows 版本">
+                          <Download size={14} />{environment.canInstall ? '下载安装' : '重试安装'}
+                        </button>
+                      )}
+                    </div>
+                    {showDetails && <EnvironmentDetails result={environment} />}
+                    {(checking || environment.state === 'error') && (
+                      <div role="status" style={{ marginTop: 10, fontSize: 12, overflowWrap: 'anywhere',
+                        color: environment.state === 'error' ? 'var(--c-rose)' : 'var(--text-main)' }}>
+                        {environment.message}
+                        {environment.state === 'error' && (
+                          <div style={{ color: 'var(--text-muted)', marginTop: 6 }}>
+                            手动安装可前往 <a href="https://github.com/ggml-org/llama.cpp/releases" target="_blank"
+                              rel="noopener noreferrer" style={{ color: 'var(--c-llama-sky)' }}>官方发布页</a>，
+                            解压后选择 llama-server.exe 并保存配置。
+                          </div>
+                        )}
+                        {checking && environment.percent != null && <>
+                          <span> {environment.percent}%</span>
+                          <progress value={environment.percent} max={100} style={{ width: '100%' }} />
+                        </>}
+                      </div>
+                    )}
+                  </div>
+
                   {/* llama-server.exe 路径 */}
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
-                      <label className="input-label" style={{ margin: 0 }}>
-                        llama-server.exe 可执行文件完整路径:
+                      <label htmlFor="llama-executable" className="input-label" style={{ margin: 0, color: pathMissing ? 'var(--c-rose)' : undefined }}>
+                        llama-server.exe 可执行文件完整路径{pathMissing && '（未找到）'}
                       </label>
                       <div style={{ display: 'flex', gap: '6px' }}>
                         <button
                           type="button"
-                          onClick={handleSelectExecutable}
+                          onClick={() => selectPath('file')}
+                          disabled={!!picking || checking}
                           className="btn btn-primary"
                           style={{ fontSize: '11.5px', padding: '2px 8px' }}
                         >
                           <FolderOpen size={12} />
-                          选择文件
+                          {picking === 'file' ? '等待选择…' : '选择文件'}
                         </button>
                         <button
                           type="button"
+                          disabled={checking}
                           onClick={() => {
                             setBrowserModal({
                               isOpen: true,
@@ -521,8 +632,14 @@ curl ${currentEndpoint}/v1/chat/completions \\
                     </div>
                     <input
                       type="text"
+                      id="llama-executable"
+                      readOnly={checking}
+                      aria-invalid={pathMissing}
                       value={formData.executablePath}
-                      onChange={(e) => setFormData({ ...formData, executablePath: e.target.value })}
+                      onChange={(e) => {
+                        setFormData({ ...formData, executablePath: e.target.value });
+                        if (!checking) setEnvironment({ state: 'idle' });
+                      }}
                       className="input-text"
                       style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}
                       placeholder="例如: D:\99_lamma\lamma\llama-b9994-bin-win-cuda-13.3-x64\llama-server.exe"
@@ -538,12 +655,13 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       <div style={{ display: 'flex', gap: '6px' }}>
                         <button
                           type="button"
-                          onClick={handleSelectModelsFolder}
+                          onClick={() => selectPath('folder')}
+                          disabled={!!picking}
                           className="btn btn-primary"
                           style={{ fontSize: '11.5px', padding: '2px 8px' }}
                         >
                           <FolderOpen size={12} />
-                          选择文件夹
+                          {picking === 'folder' ? '等待选择…' : '选择文件夹'}
                         </button>
                         <button
                           type="button"
@@ -576,6 +694,13 @@ curl ${currentEndpoint}/v1/chat/completions \\
                     />
                   </div>
 
+                  </> : <>
+                  <div>
+                    <h3 style={{ fontSize: 15, margin: 0 }}>服务监听与网络</h3>
+                    <p style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
+                      配置模型服务的访问范围、端口和多模型路由。监听设置在下次启动模型服务时生效。
+                    </p>
+                  </div>
                   {/* 监听 Host 与 Port */}
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
                     <div>
@@ -750,6 +875,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       </span>
                     </label>
                   </div>
+                  </>}
                 </div>
 
                 {/* 底部固定操作栏 */}
@@ -764,7 +890,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
                   <button
                     type="button"
                     onClick={handleResetDefaults}
-                    disabled={resetting || saving}
+                    disabled={resetting || saving || checking}
                     className="btn btn-ghost"
                     style={{
                       color: 'var(--c-rose)',
@@ -781,7 +907,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
 
                   <button 
                     type="submit" 
-                    disabled={saving || resetting} 
+                    disabled={saving || resetting || checking}
                     className="btn btn-primary" 
                     style={{ padding: '7px 20px', fontSize: '13px' }}
                   >
@@ -921,6 +1047,10 @@ curl ${currentEndpoint}/v1/chat/completions \\
           initialPath={browserModal.initialPath}
           filterExt={browserModal.filterExt}
           onSelect={(selectedPath) => {
+            if (browserModal.targetField === 'executablePath') {
+              setPathCheck({ path: selectedPath, exists: true });
+              setEnvironment({ state: 'idle' });
+            }
             if (browserModal.targetField) {
               setFormData(prev => ({ ...prev, [browserModal.targetField]: selectedPath }));
               addToast?.({ type: 'success', title: '已选择路径', message: selectedPath });

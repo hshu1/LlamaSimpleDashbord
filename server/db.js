@@ -132,6 +132,9 @@ function initSchema(db) {
   try {
     const metaInfo = db.prepare('PRAGMA table_info(model_metadata)').all();
     const metaCols = metaInfo.map(c => c.name);
+    if (!metaCols.includes('api_alias')) {
+      db.exec("ALTER TABLE model_metadata ADD COLUMN api_alias TEXT DEFAULT ''");
+    }
     if (!metaCols.includes('launch_params')) {
       db.exec('ALTER TABLE model_metadata ADD COLUMN launch_params TEXT DEFAULT NULL;');
     }
@@ -611,6 +614,7 @@ export function getAllModelMetadata() {
     map[r.filename] = {
       filename: r.filename,
       customName: r.custom_name || '',
+      apiAlias: r.api_alias || '',
       description: r.description || '',
       isHidden: r.is_hidden === 1,
       isBroken: r.is_broken === 1,
@@ -646,6 +650,7 @@ export function getModelMetadata(filename) {
   return {
     filename: r.filename,
     customName: r.custom_name || '',
+    apiAlias: r.api_alias || '',
     description: r.description || '',
     isHidden: r.is_hidden === 1,
     isBroken: r.is_broken === 1,
@@ -666,6 +671,7 @@ export function saveModelMetadata(filename, updates = {}) {
   const existingStmt = db.prepare('SELECT * FROM model_metadata WHERE filename = ?');
   const existing = existingStmt.get(filename);
 
+  const apiAlias = updates.apiAlias ?? existing?.api_alias ?? '';
   const customName = updates.customName !== undefined ? updates.customName : (existing?.custom_name || '');
   const description = updates.description !== undefined ? updates.description : (existing?.description || '');
   const isHidden = updates.isHidden !== undefined ? (updates.isHidden ? 1 : 0) : (existing?.is_hidden || 0);
@@ -676,10 +682,11 @@ export function saveModelMetadata(filename, updates = {}) {
     : (existing?.launch_params ?? null);
 
   const stmt = db.prepare(`
-    INSERT INTO model_metadata (filename, custom_name, description, is_hidden, is_broken, tags, launch_params, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO model_metadata (filename, custom_name, api_alias, description, is_hidden, is_broken, tags, launch_params, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(filename) DO UPDATE SET
       custom_name = excluded.custom_name,
+      api_alias = excluded.api_alias,
       description = excluded.description,
       is_hidden = excluded.is_hidden,
       is_broken = excluded.is_broken,
@@ -688,7 +695,7 @@ export function saveModelMetadata(filename, updates = {}) {
       updated_at = excluded.updated_at
   `);
 
-  stmt.run(filename, customName, description, isHidden, isBroken, tags, launchParams, now);
+  stmt.run(filename, customName, apiAlias, description, isHidden, isBroken, tags, launchParams, now);
   return getAllModelMetadata();
 }
 

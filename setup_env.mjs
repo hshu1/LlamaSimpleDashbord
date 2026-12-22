@@ -15,14 +15,14 @@ const API_BASE = `https://api.github.com/repos/${REPO}`;
 function printHelp() {
   console.log(`
 LlamaSimpleDashbord 环境一键初始化脚本
-自动在与项目同级目录创建 models/ 与 llamacpp_cuda*/ 并拉取最新 llama.cpp Windows CUDA 发行包（含 cudart 运行时 DLL）。
+自动创建 models/ 并安装 llama.cpp Windows 版，优先选择兼容的 CUDA 包，否则安装纯 CPU 包。
 
 用法:
   node setup_env.mjs [选项]
   npm run setup -- [选项]
 
 选项:
-  --cuda <auto|12.4|13.5>   指定 CUDA 版本（默认 auto：根据 nvidia-smi 自动选择最高兼容版本）
+  --cuda <auto|cpu|12.4|13.5>  自动匹配、强制 CPU 或指定 CUDA 版本
   --tag <latest|bXXXX>      指定 llama.cpp Release 标签（默认 latest：优先最新稳定版，否则最新官方滚动构建）
   --dir <路径>              自定义 llama.cpp 安装目录（默认: ../llamacpp_cuda<版本号>，如 ../llamacpp_cuda124）
   --models-dir <路径>       自定义 models 模型目录（默认: ../models）
@@ -78,7 +78,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-function compareVersions(a, b) {
+export function compareVersions(a, b) {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
   const len = Math.max(pa.length, pb.length);
@@ -196,7 +196,7 @@ async function resolveReleaseViaWebFallback(requestedTag) {
     }
 
     const parsed = extractWinCudaAssets({ assets });
-    if (parsed.mainAssets.size > 0) {
+    if (parsed.mainAssets.size > 0 || hasCpuBuild(assets)) {
       return {
         release: { tag_name: tag, published_at: publishedAt, prerelease: true },
         ...parsed,
@@ -205,10 +205,14 @@ async function resolveReleaseViaWebFallback(requestedTag) {
     }
   }
 
-  throw new Error(`未在最近候选 Release (${candidateTags.map(c => c.tag).join(', ')}) 中找到 Windows CUDA x64 发行包`);
+  throw new Error(`未在最近候选 Release (${candidateTags.map(c => c.tag).join(', ')}) 中找到 Windows CPU 或 CUDA 发行包`);
 }
 
-function extractWinCudaAssets(release) {
+function hasCpuBuild(assets) {
+  return assets?.some(a => a.name.endsWith('-bin-win-cpu-' + process.arch + '.zip'));
+}
+
+export function extractWinCudaAssets(release) {
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const mainAssets = new Map();
   const cudartAssets = new Map();
@@ -236,8 +240,8 @@ async function resolveRelease(requestedTag) {
         `repos/${REPO}/releases/tags/${encodeURIComponent(requestedTag)}`
       );
       const parsed = extractWinCudaAssets(rel);
-      if (parsed.mainAssets.size === 0) {
-        throw new Error(`Release ${requestedTag} 不包含 Windows CUDA x64 二进制包`);
+      if (parsed.mainAssets.size === 0 && !hasCpuBuild(rel.assets)) {
+        throw new Error(`Release ${requestedTag} 不包含 Windows CPU 或 CUDA 二进制包`);
       }
       return { release: rel, ...parsed, isStable: !rel.prerelease };
     } catch (err) {
@@ -263,10 +267,10 @@ async function resolveRelease(requestedTag) {
   const candidates = releases
     .filter(r => !r.draft)
     .map(r => ({ release: r, ...extractWinCudaAssets(r) }))
-    .filter(item => item.mainAssets.size > 0);
+    .filter(item => item.mainAssets.size > 0 || hasCpuBuild(item.release.assets));
 
   if (candidates.length === 0) {
-    throw new Error(`未在 ${REPO} 最近 25 个 Release 中找到 Windows CUDA x64 发行包`);
+    throw new Error(`未在 ${REPO} 最近 25 个 Release 中找到 Windows CPU 或 CUDA 发行包`);
   }
 
   // 优先选择标记为非 prerelease 的正式稳定版；若上游采用滚动 bXXXX 预发布构建则回退至最新可用版本
@@ -275,9 +279,10 @@ async function resolveRelease(requestedTag) {
   return { ...candidates[0], isStable: false };
 }
 
-function selectCudaVersion(mainAssets, requestedCuda, driverCuda) {
+export function selectCudaVersion(mainAssets, requestedCuda, driverCuda) {
   const available = [...mainAssets.keys()].sort((a, b) => compareVersions(b, a)); // 降序
 
+  if (requestedCuda === 'cpu') return { selected: null, available, reason: '手动选择纯 CPU 版' };
   if (requestedCuda !== 'auto') {
     const normalized = requestedCuda.replace(/^cuda[-_]?/i, '');
     if (!mainAssets.has(normalized)) {
@@ -292,23 +297,12 @@ function selectCudaVersion(mainAssets, requestedCuda, driverCuda) {
       return {
         selected: compatible,
         available,
-        reason: `本机驱动支持最高 CUDA ${driverCuda}，自动匹配最高兼容版本 ${compatible}`
+        reason: `驱动报告 CUDA ${driverCuda}，选择不高于该版本的最高可用包 ${compatible}`
       };
     }
-    const lowest = available[available.length - 1];
-    return {
-      selected: lowest,
-      available,
-      reason: `本机驱动 CUDA ${driverCuda} 低于发行包最低要求，回退选择 ${lowest}（建议升级 NVIDIA 驱动）`
-    };
+    return { selected: null, available, reason: '没有不高于驱动报告版本的 CUDA 包，自动选择纯 CPU 版' };
   }
-
-  const fallback = mainAssets.has('12.4') ? '12.4' : available[available.length - 1];
-  return {
-    selected: fallback,
-    available,
-    reason: `未检测到 nvidia-smi，默认选择通用兼容版本 CUDA ${fallback}`
-  };
+  return { selected: null, available, reason: '未检测到可用的 NVIDIA CUDA 驱动，自动选择纯 CPU 版' };
 }
 
 function applyGhProxy(url, ghProxy) {
@@ -413,12 +407,15 @@ async function main() {
   console.log(`正在查询 ${REPO} 最新发行版...`);
 
   const { release, mainAssets, cudartAssets, isStable } = await resolveRelease(opts.tag);
-  const { selected: cudaVer, available, reason } = selectCudaVersion(mainAssets, opts.cuda, driverCuda);
+  const { selected: cudaVer, available, reason } = selectCudaVersion(mainAssets, opts.cuda, process.arch === 'x64' ? driverCuda : null);
 
-  const mainAsset = mainAssets.get(cudaVer);
+  const mainAsset = cudaVer ? mainAssets.get(cudaVer)
+    : release.assets.find(a => a.name.endsWith('-bin-win-cpu-' + process.arch + '.zip'));
+  if (!mainAsset) throw new Error('未找到对应 Windows ' + process.arch + ' 安装包');
+  const label = cudaVer ? 'CUDA ' + cudaVer : 'CPU ' + process.arch;
   const cudartAsset = opts.skipCudart ? null : (cudartAssets.get(cudaVer) || null);
 
-  const defaultLlamaDir = path.join(WORKSPACE_ROOT, `llamacpp_cuda${cudaVer.replace('.', '')}`);
+  const defaultLlamaDir = path.join(WORKSPACE_ROOT, cudaVer ? `llamacpp_cuda${cudaVer.replace('.', '')}` : 'llamacpp_cpu');
   const llamaDir = opts.dir || defaultLlamaDir;
   const modelsDir = opts.modelsDir;
   const markerPath = path.join(llamaDir, '.release-version.json');
@@ -426,11 +423,11 @@ async function main() {
   console.log('');
   console.log(`选中 Release: ${release.tag_name} (${isStable ? '正式稳定版' : '官方最新滚动构建'}, 发布于 ${release.published_at?.slice(0, 10) || '未知'})`);
   console.log(`可用 Windows CUDA 版本: ${available.join(', ')}`);
-  console.log(`选定 CUDA 版本: ${cudaVer} (${reason})`);
+  console.log(`选定运行版本: ${label} (${reason})`);
   console.log(`主程序包: ${mainAsset.name}${mainAsset.size ? ` (${formatMB(mainAsset.size)})` : ''}`);
   if (cudartAsset) {
     console.log(`运行时包: ${cudartAsset.name}${cudartAsset.size ? ` (${formatMB(cudartAsset.size)})` : ''}`);
-  } else if (!opts.skipCudart) {
+  } else if (cudaVer && !opts.skipCudart) {
     console.log('运行时包: 当前版本未提供单独 cudart 包（跳过）');
   }
   console.log(`llama.cpp 目标目录: ${llamaDir}`);
@@ -460,7 +457,7 @@ async function main() {
       const prev = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
       const existingExe = findExecutable(llamaDir, 'llama-server.exe');
       if (prev.tag === release.tag_name && prev.cuda === cudaVer && existingExe) {
-        console.log(`✅ 检测到已是最新安装版本 (${release.tag_name} / CUDA ${cudaVer})，跳过重复下载。`);
+        console.log(`✅ 检测到已是最新安装版本 (${release.tag_name} / ${label})，跳过重复下载。`);
         console.log(`   可执行文件: ${existingExe}`);
         console.log('   如需强制重装请附加 --force 参数。');
         return;
@@ -468,7 +465,7 @@ async function main() {
     } catch {}
   }
 
-  // 3. 创建同级 llamacpp_cuda* 目录并下载解压
+  // 3. 创建安装目录并下载解压
   fs.mkdirSync(llamaDir, { recursive: true });
   const tmpDir = path.join(llamaDir, '.setup_tmp');
   fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -519,7 +516,7 @@ async function main() {
   console.log('============================================================');
 }
 
-main().catch((err) => {
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) main().catch((err) => {
   console.error(`\n❌ 初始化失败: ${err.message}`);
   process.exitCode = 1;
 });

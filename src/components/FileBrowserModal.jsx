@@ -28,6 +28,7 @@ export default function FileBrowserModal({
   const [currentPath, setCurrentPath] = useState(initialPath || '');
   const [parentPath, setParentPath] = useState('');
   const [items, setItems] = useState([]);
+  const [picking, setPicking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
 
@@ -61,6 +62,8 @@ export default function FileBrowserModal({
 
   // 打开 Windows 原生系统文件/文件夹选择框
   const handleOpenNativeDialog = async () => {
+    if (picking) return;
+    setPicking(true);
     try {
       let res;
       if (mode === 'file') {
@@ -76,6 +79,7 @@ export default function FileBrowserModal({
         });
       }
 
+      if (res.busy || res.error) throw new Error(res.error || '已有选择窗口，请先完成或取消当前选择');
       if (res.success && res.path) {
         onSelect(res.path);
         addToast?.({ type: 'success', title: '已选择路径', message: res.path });
@@ -83,6 +87,8 @@ export default function FileBrowserModal({
       }
     } catch (e) {
       addToast?.({ type: 'error', title: '系统弹窗失败', message: e.message });
+    } finally {
+      setPicking(false);
     }
   };
 
@@ -144,6 +150,7 @@ export default function FileBrowserModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               onClick={handleOpenNativeDialog}
+              disabled={picking}
               className="btn btn-secondary"
               style={{
                 padding: '4px 10px',
@@ -155,7 +162,7 @@ export default function FileBrowserModal({
               title="打开 Windows 系统的文件资源管理器弹窗进行选择"
             >
               <ExternalLink size={13} />
-              调用系统窗口
+              {picking ? '等待选择…' : '调用系统窗口'}
             </button>
             <button onClick={onClose} className="btn btn-ghost" style={{ padding: '4px' }}>
               <X size={18} />

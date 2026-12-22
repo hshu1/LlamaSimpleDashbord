@@ -69,6 +69,7 @@ export default function App() {
           localStorage.setItem('lamma_theme', res.config.theme);
         }
         setConfigMeta({
+          exeExists: res.validation?.exeExists,
           isCustomized: res.isCustomized || false,
           overriddenKeys: res.overriddenKeys || []
         });
@@ -351,12 +352,19 @@ export default function App() {
       } else {
         await fetchModels();
       }
+      if (payload.apiAlias !== undefined) {
+        const saved = res.models?.find(m => m.filename === payload.filename);
+        if (saved?.apiAlias !== payload.apiAlias) throw new Error('API 别名未保存，请重启控制台后重试');
+        addToast({ type: 'success', title: '模型名称已保存', message: payload.customName || payload.filename });
+        return;
+      }
       addToast({
         type: 'success',
         title: '已更新模型状态',
         message: `模型 ${payload.filename} 状态已更新`
       });
     } catch (e) {
+      if (payload.apiAlias !== undefined) throw e;
       addToast({ type: 'error', title: '更新失败', message: e.message });
     }
   };
@@ -604,6 +612,9 @@ export default function App() {
 
       {/* Modals */}
       <SettingsModal
+        onEnvironmentReady={fetchConfig}
+        models={models}
+        serverStatus={serverStatus}
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         config={config}
@@ -616,6 +627,7 @@ export default function App() {
       />
 
       <DownloadModal
+        serverStatus={serverStatus}
         isOpen={isDownloadOpen}
         onClose={() => setIsDownloadOpen(false)}
         config={config}

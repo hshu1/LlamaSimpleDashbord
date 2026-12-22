@@ -20,6 +20,7 @@ __pycache__/
 .DS_Store
 
 # 临时测试目录
+bin/llama-runtime/
 models_test/
 temp_test*/
 

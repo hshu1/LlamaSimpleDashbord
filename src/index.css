@@ -272,6 +272,16 @@ body {
   transition: border-color 0.15s ease;
 }
 
+.input-text[aria-invalid="true"],
+.input-text[aria-invalid="true"]:focus {
+  color: var(--c-rose);
+  border-color: var(--c-rose);
+}
+
+.input-text[aria-invalid="true"]::placeholder {
+  color: var(--c-rose);
+}
+
 .input-text:focus, .input-select:focus {
   border-color: var(--primary);
 }

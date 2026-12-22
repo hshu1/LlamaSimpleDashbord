@@ -1,3 +1,5 @@
+import { modelAlias } from '../utils/modelNames.js';
+import { readChatStream } from '../chatStream.js';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, Bot, User, Trash2, Sparkles, Zap, RefreshCw, AlertCircle, Square } from 'lucide-react';
 
@@ -9,14 +11,14 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
   // 构建可选对话模型列表（已加载优先，过滤或置后纯 Embedding 模型）
   const modelOptions = useMemo(() => {
     if (!isRouterMode) {
-      const singleId = (serverStatus?.activeModel || selectedModel || '').replace(/\.gguf$/i, '');
+      const singleId = serverStatus?.activeAlias || (serverStatus?.activeModel || selectedModel || '').replace(/\.gguf$/i, '');
       return singleId ? [{ id: singleId, label: singleId, status: isRunning ? 'loaded' : 'unloaded', isEmbed: false }] : [];
     }
 
     const routerList = Array.isArray(serverStatus?.routerModels) && serverStatus.routerModels.length > 0
       ? serverStatus.routerModels
       : models.filter(m => !m.isBroken).map(m => ({
-          id: m.filename.replace(/\.gguf$/i, ''),
+          id: modelAlias(m),
           filename: m.filename,
           status: 'unloaded',
           params: m.launchParams
@@ -43,7 +45,7 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
     };
 
     return mapped.sort((a, b) => rank(a) - rank(b));
-  }, [isRouterMode, serverStatus?.routerModels, serverStatus?.activeModel, models, selectedModel, isRunning]);
+  }, [isRouterMode, serverStatus?.routerModels, serverStatus?.activeModel, serverStatus?.activeAlias, models, selectedModel, isRunning]);
 
   // 自动选择最合适的已加载对话模型
   useEffect(() => {
@@ -54,8 +56,7 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
     // 若尚未选择，或当前选中的未加载而此时已有其他已加载的非 Embedding 模型，则自动对齐至已加载对话模型
     if (!currentExists || (!currentObj || (currentObj.status !== 'loaded' && modelOptions.some(o => o.status === 'loaded' && !o.isNonChat)))) {
       const preferredLoaded = modelOptions.find(o => o.status === 'loaded' && !o.isNonChat);
-      const selectedAlias = (selectedModel || '').replace(/\.gguf$/i, '');
-      const matchSelected = modelOptions.find(o => o.id === selectedAlias && !o.isNonChat);
+      const matchSelected = modelOptions.find(o => o.filename === selectedModel && !o.isNonChat);
       const firstChat = modelOptions.find(o => !o.isNonChat) || modelOptions[0];
       const next = preferredLoaded?.id || matchSelected?.id || firstChat?.id || '';
       if (next && next !== targetModelId) {
@@ -66,11 +67,13 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
+      localOnly: true,
       content: '你好！我是当前已加载的本地大模型。Llama 服务就绪后，你可以随时在这里向我提问进行推断测试。'
     }
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [useModelThinking, setUseModelThinking] = useState(false);
   const [temperature, setTemperature] = useState(0.7);
   const [stats, setStats] = useState(null); // { ttft: '120 ms', totalTime: '2.5 s' }
   const chatContainerRef = useRef(null);
@@ -100,6 +103,7 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
       setLoading(false);
+      setMessages(prev => prev.map((m, i) => i === prev.length - 1 ? { ...m, notice: '已停止生成' } : m));
       addToast?.({ type: 'info', title: '已停止生成', message: '已手动停止模型后续输出' });
     }
   };
@@ -131,7 +135,9 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
 
       const reqPayload = {
         ...(targetModelId ? { model: targetModelId } : {}),
-        messages: newMessages.map(m => ({ role: m.role, content: m.content })),
+        max_tokens: 4096,
+        ...(!useModelThinking && { chat_template_kwargs: { enable_thinking: false } }),
+        messages: newMessages.filter(m => !m.localOnly && m.content.trim()).map(m => ({ role: m.role, content: m.content })),
         temperature,
         stream: true
       };
@@ -152,61 +158,14 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
         throw new Error(errMsg);
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let fullText = '';
       let firstTokenTime = null;
-      let sseBuffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
+      const result = await readChatStream(response.body, progress => {
         if (abortControllerRef.current !== abortController) return;
-        if (done) break;
-
-        if (!firstTokenTime) {
-          firstTokenTime = Date.now();
-        }
-
-        // 持续累加至 buffer，避免 TCP 切片导致 JSON 不完整而漏字断流
-        sseBuffer += decoder.decode(value, { stream: true });
-        const lines = sseBuffer.split('\n');
-        // 将未换行的末尾部分保留至下一次循环组装
-        sseBuffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || trimmed.startsWith(':')) continue;
-          if (trimmed.startsWith('data: ')) {
-            const dataStr = trimmed.slice(6).trim();
-            if (dataStr === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(dataStr);
-              const token = parsed.choices?.[0]?.delta?.content || '';
-              if (token) {
-                fullText += token;
-                setMessages([...newMessages, { role: 'assistant', content: fullText }]);
-              }
-            } catch (e) {
-              // 忽略偶尔的异常片段
-            }
-          }
-        }
-      }
-
-      // 如果缓冲区还有残留数据，最后尝试处理一次
-      if (sseBuffer.trim().startsWith('data: ')) {
-        const dataStr = sseBuffer.trim().slice(6).trim();
-        if (dataStr && dataStr !== '[DONE]') {
-          try {
-            const parsed = JSON.parse(dataStr);
-            const token = parsed.choices?.[0]?.delta?.content || '';
-            if (token) {
-              fullText += token;
-              setMessages([...newMessages, { role: 'assistant', content: fullText }]);
-            }
-          } catch (e) {}
-        }
-      }
+        firstTokenTime ??= Date.now();
+        setMessages([...newMessages, { role: 'assistant', ...progress }]);
+      });
+      if (abortControllerRef.current !== abortController) return;
+      setMessages([...newMessages, { role: 'assistant', ...result }]);
 
       const totalTime = (Date.now() - startTime) / 1000;
       const ttft = firstTokenTime ? firstTokenTime - startTime : 0;
@@ -218,7 +177,7 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
     } catch (err) {
       if (abortControllerRef.current === abortController && err.name !== 'AbortError') {
         console.error(err);
-        setMessages([...newMessages, { role: 'assistant', content: `❌ 推断中断: ${err.message}` }]);
+        setMessages([...newMessages, { role: 'assistant', localOnly: true, content: `❌ 推断中断: ${err.message}` }]);
         addToast?.({ type: 'error', title: '推断中断', message: err.message });
       }
     } finally {
@@ -236,6 +195,7 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
     setMessages([
       {
         role: 'assistant',
+        localOnly: true,
         content: '对话已清空，请输入新的测试指令。'
       }
     ]);
@@ -310,6 +270,11 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
           )}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
+            <label title="勾选后使用模型默认的思考设置，部分模型可能不支持关闭思考">
+              <input type="checkbox" checked={useModelThinking} disabled={loading}
+                onChange={e => setUseModelThinking(e.target.checked)} />
+              允许思考
+            </label>
             <span>Temp:</span>
             <input
               type="number"
@@ -391,7 +356,10 @@ export default function ChatPlayground({ serverStatus, models = [], selectedMode
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word'
               }}>
-                {msg.content || (loading && idx === messages.length - 1 ? '正在思考生成中...' : '')}
+                {msg.content || (loading && idx === messages.length - 1
+                  ? (msg.reasoningChars ? `正在思考，已生成 ${msg.reasoningChars} 个字符…` : '等待模型回复…')
+                  : '')}
+                {msg.notice && <div style={{ color: 'var(--text-muted)' }}>{msg.notice}</div>}
               </div>
             </div>
           );

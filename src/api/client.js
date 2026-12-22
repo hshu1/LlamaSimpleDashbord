@@ -26,6 +26,13 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  installEnvironment: executablePath => request('/api/environment/install', {
+    method: 'POST', body: JSON.stringify({ executablePath })
+  }),
+  checkEnvironment: executablePath => request('/api/environment/check', {
+    method: 'POST', body: JSON.stringify({ executablePath })
+  }),
+  environmentStatus: () => request('/api/environment'),
   // 系统配置
   getConfig: () => request('/api/config'),
   saveConfig: (config) => request('/api/config', { method: 'POST', body: JSON.stringify(config) }),
@@ -37,6 +44,7 @@ export const api = {
   deleteModel: (filename) => request(`/api/models/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
   saveModelMeta: (payload) => request('/api/models/meta', { method: 'POST', body: JSON.stringify(payload) }),
   openFolder: (targetPath) => request('/api/models/open-folder', { method: 'POST', body: JSON.stringify({ path: targetPath }) }),
+  preparePicker: () => request('/api/utils/prepare-picker', { method: 'POST' }),
   selectFile: (payload) => request('/api/utils/select-file', { method: 'POST', body: JSON.stringify(payload) }),
   selectFolder: (payload) => request('/api/utils/select-folder', { method: 'POST', body: JSON.stringify(payload) }),
   browsePath: (path) => request('/api/utils/browse-path', { method: 'POST', body: JSON.stringify({ path }) }),

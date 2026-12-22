@@ -1,51 +1,31 @@
 @echo off
+setlocal
 title Llama.cpp Web Console - Port 5175
 cd /d "%~dp0"
-
-echo ====================================================
-echo   Llama.cpp Web Console Launcher
-echo ====================================================
-echo.
 
 where node >nul 2>nul
 if errorlevel 1 goto NO_NODE
 
-where npm >nul 2>nul
-if errorlevel 1 goto NO_NPM
-
-echo Browser will open when the dashboard is ready.
 set "LLAMA_RESTART_INSTANCE=1"
 set "LLAMA_OPEN_BROWSER=1"
 set "PORT=5175"
 
-echo Starting Web Console via npm start on port 5175...
-echo.
-echo ====================================================
-echo   Server is starting up...
-echo   (Keep this window open)
-echo ====================================================
+echo Starting Llama.cpp Web Console on port 5175...
+echo Any previous instance of this dashboard will shut down first.
+echo Keep this window open while the dashboard is running.
 echo.
 
-call npm start
+node server\index.js
 set "DASHBOARD_EXIT=%errorlevel%"
+if "%DASHBOARD_EXIT%"=="0" exit /b 0
 
 echo.
-echo ====================================================
-echo   Server process stopped.
-echo ====================================================
-echo.
+echo [ERROR] Dashboard stopped with exit code %DASHBOARD_EXIT%.
 pause
 exit /b %DASHBOARD_EXIT%
 
 :NO_NODE
 echo [ERROR] Node.js is not found in PATH!
 echo Please install Node.js from https://nodejs.org/
-echo.
-pause
-exit /b 1
-
-:NO_NPM
-echo [ERROR] npm is not found in PATH!
-echo.
 pause
 exit /b 1

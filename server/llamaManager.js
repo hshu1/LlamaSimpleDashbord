@@ -130,6 +130,7 @@ class LlamaManager extends EventEmitter {
       mode: this.mode,
       pid: this.pid,
       activeModel: effectiveActiveModel,
+      activeAlias: this.mode === 'single' ? this.activeAlias : this.appliedAlias(effectiveActiveModel),
       activeModelPath: this.activeModelPath,
       currentParams: effectiveCurrentParams,
       routerConfig: this.routerConfig,
@@ -159,13 +160,20 @@ class LlamaManager extends EventEmitter {
     this.emit('logs_cleared');
   }
 
+  appliedAlias(filename) {
+    for (const [alias, file] of this.aliasToFilename) {
+      if (file === filename) return alias;
+    }
+    return null;
+  }
+
   /**
    * 标记某模型的预设参数被更新（判断是否与当前运行中的 INI 存在差异）
    */
   markModelParamsUpdated(modelOrFilename, params) {
     const filename = typeof modelOrFilename === 'string' ? modelOrFilename : modelOrFilename?.filename;
     if (!filename || !params) return;
-    const alias = toModelAlias(filename);
+    const alias = this.appliedAlias(filename);
     const norm = normalizeModelParams(params, modelOrFilename);
     const newSig = buildParamsSignature(norm);
     const currentSig = this.appliedPresetSignatures.get(alias);
@@ -191,6 +199,7 @@ class LlamaManager extends EventEmitter {
     this.dirtyIniAliases.clear();
 
     const sections = [];
+    const usedAliases = new Set();
     const nextRouterModels = [];
     const reserved = new Set([
       'm', 'model', 'port', 'host', 'a', 'alias', 'models-dir', 'models-preset', 'webui-mcp-proxy', 'embeddings', 'reranking'
@@ -200,7 +209,9 @@ class LlamaManager extends EventEmitter {
       if (!m || !m.filename || m.isBroken) continue;
       if (m.fullPath && !fs.existsSync(m.fullPath)) continue;
 
-      const alias = toModelAlias(m.filename);
+      const alias = m.apiAlias || toModelAlias(m.filename);
+      if (usedAliases.has(alias.toLowerCase())) throw new Error(`API 别名重复，请在本地已有模型中重命名：${alias}`);
+      usedAliases.add(alias.toLowerCase());
       // 若无专属参数，基于全局参数继承时剥离 embeddings/reranking，并按模型真实能力清洗不支持项
       const norm = resolveModelParams(fallbackGlobalParams, perModelOverrides[m.filename] || m.launchParams, m);
 
@@ -506,6 +517,7 @@ class LlamaManager extends EventEmitter {
         }
 
         this.activeModel = modelFilename;
+        this.activeAlias = modelObj?.apiAlias || toModelAlias(modelFilename);
         this.activeModelPath = modelPath;
         this.routerModels = [];
         this.emit('status_change', this.getStatus());
@@ -517,11 +529,10 @@ class LlamaManager extends EventEmitter {
         this.addLog(`监听地址: ${this.host}:${this.port}`, 'sys');
         this.addLog(`========================================`, 'sys');
 
-        const modelAlias = toModelAlias(this.activeModel);
         const norm = normalizeModelParams(params, modelObj || this.activeModel);
         args = [
           '-m', modelPath,
-          '--alias', modelAlias,
+          '--alias', this.activeAlias,
           '--host', this.host,
           '--port', this.port.toString(),
           '--n-gpu-layers', norm.nGpuLayers.toString(),
@@ -595,7 +606,7 @@ class LlamaManager extends EventEmitter {
         proc.once('close', resolve);
       }));
 
-      this.initialLoads = this.mode === 'router' ? { proc, aliases: [...new Set(initialLoadFilenames.map(toModelAlias))] } : null;
+      this.initialLoads = this.mode === 'router' ? { proc, aliases: [...new Set(initialLoadFilenames.map(file => this.appliedAlias(file)).filter(Boolean))] } : null;
       this.process = proc;
       this.pid = proc.pid;
       this.emit('status_change', this.getStatus());
@@ -743,12 +754,13 @@ class LlamaManager extends EventEmitter {
 
     const perModelOverrides = {};
     const targetFilenames = [];
+    const configuredAlias = file => allModels.find(m => m.filename === file)?.apiAlias || toModelAlias(file);
     const targetAliases = [];
 
     for (const item of items) {
       if (!item?.filename) continue;
       targetFilenames.push(item.filename);
-      targetAliases.push(toModelAlias(item.filename));
+      targetAliases.push(configuredAlias(item.filename));
       if (item.params && typeof item.params === 'object') {
         perModelOverrides[item.filename] = item.params;
       }
@@ -822,10 +834,12 @@ class LlamaManager extends EventEmitter {
       (routerConfig?.modelsAutoload !== undefined && Boolean(routerConfig.modelsAutoload) !== Boolean(this.routerConfig.modelsAutoload)) ||
       (routerConfig?.sleepIdleSeconds !== undefined && Number(routerConfig.sleepIdleSeconds) !== Number(this.routerConfig.sleepIdleSeconds))
     );
-    const hasUnregisteredModel = targetFilenames.some(filename => this.aliasToFilename.get(toModelAlias(filename)) !== filename);
+    // 保存别名不打断当前服务，直到重新生成路由配置前均使用实际注册的名称。
+    const hasUnregisteredModel = targetFilenames.some(filename => !this.appliedAlias(filename));
+    const appliedTargets = targetFilenames.map(file => this.appliedAlias(file));
     for (const filename of targetFilenames) {
       if (needsIniRefresh) break;
-      const alias = toModelAlias(filename);
+      const alias = this.appliedAlias(filename);
       if (!this.aliasToFilename.has(alias)) {
         needsIniRefresh = true;
         break;
@@ -841,7 +855,7 @@ class LlamaManager extends EventEmitter {
     }
 
     const activeOtherAliases = this.routerModels
-      .filter(m => (m.status === 'loaded' || m.status === 'loading') && !targetAliases.includes(m.id))
+      .filter(m => (m.status === 'loaded' || m.status === 'loading') && !appliedTargets.includes(m.id))
       .map(m => m.id);
 
     // 情况 2：需要刷新 INI（新下载的模型，或者用户改了启动参数）
@@ -853,7 +867,7 @@ class LlamaManager extends EventEmitter {
       const uniqueRestore = Array.from(new Set(restoreFilenames));
 
       if (activeOtherAliases.length > 0) {
-        this.addLog(`🔄 检测到模型参数变更，正在热刷新路由配置并自动恢复运行模型 (${uniqueRestore.map(toModelAlias).join(', ')})...`, 'sys');
+        this.addLog(`🔄 检测到模型参数变更，正在热刷新路由配置并自动恢复运行模型 (${uniqueRestore.map(configuredAlias).join(', ')})...`, 'sys');
       } else {
         this.addLog(`🔄 正在同步最新模型参数至路由网关...`, 'sys');
       }
@@ -874,18 +888,18 @@ class LlamaManager extends EventEmitter {
       return {
         success: true,
         action: 'reloaded_router_with_snapshot',
-        restored: uniqueRestore.map(toModelAlias),
+        restored: uniqueRestore.map(configuredAlias),
         status: this.getStatus()
       };
     }
 
     // 情况 3：参数与当前 INI 一致，100% 零中断直接向路由网关请求加载目标模型
-    this.triggerRouterLoadsInBackground(targetAliases);
+    this.triggerRouterLoadsInBackground(appliedTargets);
 
     return {
       success: true,
       action: 'loaded_in_place',
-      loading: targetAliases,
+      loading: appliedTargets,
       status: this.getStatus()
     };
   }
@@ -902,7 +916,7 @@ class LlamaManager extends EventEmitter {
     routerConfig = null
   }) {
     if (this.status === 'STARTING' && this.initialLoads?.proc === this.process) {
-      const requested = new Set(filenames.map(toModelAlias));
+      const requested = new Set(filenames.map(file => this.appliedAlias(file)));
       this.initialLoads.aliases = this.initialLoads.aliases.filter(alias => !all && !requested.has(alias));
       this.emit('status_change', this.getStatus());
       return { success: true, message: '已取消对应的首次加载请求', status: this.getStatus() };
@@ -923,7 +937,7 @@ class LlamaManager extends EventEmitter {
 
     const targetAliases = all
       ? activeAliases
-      : filenames.map(toModelAlias).filter(Boolean);
+      : filenames.map(file => this.appliedAlias(file)).filter(Boolean);
 
     if (targetAliases.length === 0) {
       return { success: true, unloaded: [], message: '当前没有需要卸载的已加载模型', status: this.getStatus() };

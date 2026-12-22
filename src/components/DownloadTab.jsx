@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import RenameModelDialog from './RenameModelDialog.jsx';
+import { modelAlias, runningAlias } from '../utils/modelNames.js';
 import { copyText } from '../utils/clipboard.js';
 import { 
+  Pencil,
   DownloadCloud, 
   Bookmark, 
   Plus, 
@@ -104,6 +107,7 @@ export default function DownloadModal({
   onDeleteModel,
   onRefreshModels,
   onUpdateModelMeta,
+  serverStatus,
   onOpenFolder,
   onSaveConfig,
   addToast
@@ -116,6 +120,7 @@ export default function DownloadModal({
   // 本地模型管理状态
   const [localSearch, setLocalSearch] = useState('');
   const [localFilter, setLocalFilter] = useState('ALL'); // 'ALL' | 'VISIBLE' | 'HIDDEN' | 'BROKEN'
+  const [editingModel, setEditingModel] = useState(null);
   const [modelToDelete, setModelToDelete] = useState(null);
 
   // 快捷解析与下载状态
@@ -301,10 +306,10 @@ export default function DownloadModal({
   };
 
   // 复制文件路径
-  const handleCopyPath = async (pathStr) => {
+  const handleCopyPath = async (pathStr, label = '完整路径') => {
     try {
       await copyText(pathStr);
-      addToast?.({ type: 'success', title: '已复制', message: '完整路径已复制到剪贴板' });
+      addToast?.({ type: 'success', title: '已复制', message: label + '已复制到剪贴板' });
     } catch (e) {
       addToast?.({ type: 'error', title: '复制失败', message: e.message });
     }
@@ -407,7 +412,7 @@ export default function DownloadModal({
       const matchCustom = (m.customName || '').toLowerCase().includes(q);
       const matchQuant = (m.quant || '').toLowerCase().includes(q);
       const matchFamily = (m.family || '').toLowerCase().includes(q);
-      if (!matchFilename && !matchCustom && !matchQuant && !matchFamily) return false;
+      if (!matchFilename && !modelAlias(m).toLowerCase().includes(q) && !matchCustom && !matchQuant && !matchFamily) return false;
     }
     return true;
   });
@@ -1311,7 +1316,7 @@ export default function DownloadModal({
                   <div style={{ position: 'relative', width: '220px' }}>
                     <input
                       type="text"
-                      placeholder="搜索本地模型/量化..."
+                      placeholder="搜索名称、API 别名、量化…"
                       value={localSearch}
                       onChange={(e) => setLocalSearch(e.target.value)}
                       className="input-text"
@@ -1396,6 +1401,8 @@ export default function DownloadModal({
                     </div>
                   ) : (
                     filteredLocalModels.map((m) => {
+                      const alias = modelAlias(m);
+                      const current = runningAlias(serverStatus, m.filename);
                       const isHidden = m.isHidden === true;
                       const isBroken = m.isBroken === true;
 
@@ -1451,8 +1458,20 @@ export default function DownloadModal({
                               wordBreak: 'break-all',
                               marginBottom: '6px'
                             }}>
-                              {m.filename}
+                              {m.customName || m.filename}
                             </h4>
+                            {m.customName && <div style={{ fontSize: 11, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{m.filename}</div>}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '4px 0 8px', fontSize: 11 }}>
+                              <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>API</span>
+                              <button className="btn btn-ghost" title={`复制当前 API 别名 ${current || alias}`}
+                                style={{ padding: 0, minWidth: 0, fontSize: 11 }} onClick={() => handleCopyPath(current || alias, 'API 别名')}>
+                                <code style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{current || alias}</code>
+                                <Copy size={12} style={{ flexShrink: 0 }} />
+                              </button>
+                              <button className="btn btn-ghost" style={{ flexShrink: 0, marginLeft: 'auto', padding: '3px 6px', fontSize: 12, color: 'var(--c-llama-sky)' }}
+                                onClick={() => setEditingModel(m)}><Pencil size={13} />重命名</button>
+                            </div>
+                            {current && current !== alias && <div style={{ fontSize: 11, marginBottom: 6, overflowWrap: 'anywhere', color: 'var(--text-muted)' }}>重启后生效 · {alias}</div>}
 
                             {/* 元数据 */}
                             <div style={{
@@ -2004,6 +2023,10 @@ export default function DownloadModal({
             )}
           </div>
         </div>
+
+        {isOpen && editingModel && <RenameModelDialog model={editingModel} models={models}
+          current={runningAlias(serverStatus, editingModel.filename)}
+          onSave={onUpdateModelMeta} onClose={() => setEditingModel(null)} />}
 
         {/* 删除确认模态框 */}
         {modelToDelete && (

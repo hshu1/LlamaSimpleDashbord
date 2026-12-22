@@ -48,7 +48,11 @@
 
 - **Node.js**: `>= 18.0.0` (推荐 LTS 版本，支持内置 `node:sqlite`)
 - **Python**: `>= 3.8` (用于 HuggingFace 多线程下载模块，需预装 `pip install huggingface_hub`)
-- **Llama.cpp**: 预编译的 Windows 二进制发行包（例如包含 `llama-server.exe`）
+- **llama.cpp** 可在控制台的「系统设置 → 运行环境与目录」中点击「环境检测」。已有安装会执行 `llama-server.exe --version` 检查。检测仅在本地进行。缺少程序时，点击「安装 llama.cpp」后，控制台才从官方 GitHub 下载 Windows 发行包，校验 SHA-256 并解压到项目的 `bin/llama-runtime/`，验证成功后自动保存程序路径。
+  - GitHub API 返回 403、429 或不可用时，控制台会从[官方发布页](https://github.com/ggml-org/llama.cpp/releases)读取安装包信息。每个压缩包都要通过对应的 SHA-256 校验。如果发布页也无法访问，可在其他设备上下载并解压主程序及配套 CUDA 运行库，将完整目录复制到本机，再选择其中的 `llama-server.exe` 并保存。
+  - 检测结果分别显示显卡型号、NVIDIA 驱动支持的 CUDA 版本、程序目录中的运行库和 llama.cpp 实际识别的设备。Windows x64 按驱动报告的版本选择不高于它的最高可用 CUDA 包。没有可用的 NVIDIA 驱动、没有匹配包或使用 Windows ARM64 时，点击安装后使用纯 CPU 版。已安装且可用的程序会保留。
+  - 独立安装脚本也支持纯 CPU 安装，可运行 `node setup_env.mjs --cuda cpu`。
+  - 「自动扫描路径」只查找本地路径。手动选择模型目录后需保存配置。监听地址、端口和多模型路由在「服务监听与网络」中设置。
 
 ---
 
@@ -60,7 +64,9 @@
 start.bat
 ```
 
-脚本将自动检查依赖并拉起服务，在默认浏览器中打开控制台界面：
+再次双击 `start.bat` 会先停止本项目上一实例管理的模型服务和下载任务，再启动新控制台。旧窗口正常退出时自动关闭，启动失败时保留错误提示。其他软件占用端口时不会强制结束其进程。
+
+启动成功后，默认浏览器会打开控制台界面。
 ```
 👉 控制台界面: http://127.0.0.1:5175
 ```

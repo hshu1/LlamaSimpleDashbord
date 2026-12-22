@@ -1,4 +1,6 @@
 import express from 'express';
+import { closePicker, requestPicker } from './windowsPicker.js';
+import { ensureEnvironment, environmentCandidates } from './environment.js';
 import { registerLauncher, stopRegisteredInstance } from './windowsLauncher.js';
 import { resolveModelParams } from '../src/utils/launchArgs.js';
 import fs from 'fs';
@@ -6,6 +8,7 @@ import path from 'path';
 import http from 'http';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
+import { validateAlias } from '../src/utils/modelNames.js';
 import { llamaManager } from './llamaManager.js';
 import { 
   getLocalModels, 
@@ -14,8 +17,6 @@ import {
   deleteModelFile, 
   openInExplorer, 
   formatBytes,
-  openNativeFilePicker,
-  openNativeFolderPicker,
   browseFilesystem
 } from './modelManager.js';
 import { hfDownloader, parseHfInput } from './hfDownloader.js';
@@ -353,6 +354,59 @@ const handleDetectPaths = (req, res) => {
   }
 };
 
+let environment = { state: 'idle' };
+const shutdownSignal = new AbortController();
+let environmentTask;
+
+app.get('/api/environment', (req, res) => res.json(environment));
+app.post(['/api/environment', '/api/environment/check'], (req, res) => runEnvironmentCheck(req, res, false));
+app.post('/api/environment/install', (req, res) => runEnvironmentCheck(req, res, true));
+
+function runEnvironmentCheck(req, res, install) {
+  if (!req.is('application/json')) return res.status(415).json({ error: '需要 JSON 请求' });
+  const requested = req.body?.executablePath;
+  if (requested !== undefined && typeof requested !== 'string') {
+    return res.status(400).json({ error: '请选择本机 llama-server 的完整路径' });
+  }
+  if (requested && trustedExecutable && path.relative(trustedExecutable, requested)) {
+    return res.status(400).json({ error: '当前服务已通过 LLAMA_SERVER_EXECUTABLE 固定程序路径，无法检测其他版本' });
+  }
+  if (environment.state === 'running') {
+    if (environment.requested !== requested || environment.installing !== install) {
+      return res.status(409).json({ error: '另一项环境检测或安装正在进行，请稍后重试' });
+    }
+    return res.json(environment);
+  }
+  const { config } = getEffectiveConfig();
+  const details = { installing: install, requested };
+  const report = (message, percent, update) => {
+    Object.assign(details, update);
+    environment = { state: 'running', message, percent, ...details };
+  };
+  report('正在检测 llama-server…');
+  res.status(202).json(environment);
+  environmentTask = ensureEnvironment({
+    signal: shutdownSignal.signal,
+    install,
+    candidates: environmentCandidates(trustedExecutable || requested, config.executablePath, searchForLlamaServer),
+    pinned: !!trustedExecutable,
+    check: checkedExecutable,
+    report
+  }).then(result => {
+    if (result.state === 'missing') {
+      environment = { ...result, requested };
+      return;
+    }
+    const executablePath = checkedExecutable(result.executablePath);
+    if ((result.installed || requested === undefined) && !trustedExecutable && executablePath !== config.executablePath) {
+      const latest = getEffectiveConfig().config.executablePath;
+      if (latest !== config.executablePath && latest !== executablePath) throw new Error('检测期间路径已更改，请重新检测');
+      saveUserConfig({ executablePath });
+    }
+    environment = { state: 'ready', ...result, requested };
+  }).catch(err => { environment = { state: 'error', message: err.message, ...details }; });
+}
+
 app.get('/api/config/detect-paths', handleDetectPaths);
 app.post('/api/config/detect-paths', handleDetectPaths);
 
@@ -382,8 +436,21 @@ app.post('/api/models/meta', async (req, res) => {
     if (!filename) {
       return res.status(400).json({ success: false, error: '请指定模型文件名' });
     }
-    saveModelMetadata(filename, { isHidden, isBroken, customName, description, tags, launchParams });
     const { config } = getEffectiveConfig();
+    const { apiAlias } = req.body;
+    if (customName !== undefined && (typeof customName !== 'string' || customName.trim().length > 128)) {
+      return res.status(400).json({ error: '显示名称最多 128 个字符' });
+    }
+    if (apiAlias !== undefined) {
+      if (typeof apiAlias !== 'string') return res.status(400).json({ error: 'API 别名格式不正确' });
+      const { models } = await getLocalModels(config.modelsPath);
+      if (!models?.some(m => m.filename === filename)) return res.status(404).json({ error: '模型文件不存在，请刷新列表' });
+      // 扫描期间可能有其他改名请求，在写入前同步读取最新别名。
+      const metadata = getAllModelMetadata();
+      const error = validateAlias(filename, apiAlias.trim(), models.map(m => ({ filename: m.filename, apiAlias: metadata[m.filename]?.apiAlias })));
+      if (error) return res.status(400).json({ error });
+    }
+    saveModelMetadata(filename, { isHidden, isBroken, customName: customName?.trim(), apiAlias: apiAlias?.trim(), description, tags, launchParams });
     const result = await getLocalModels(config.modelsPath);
     if (launchParams && typeof launchParams === 'object') {
       const targetModelObj = (result.models || []).find(m => m.filename === filename);
@@ -411,11 +478,15 @@ app.post('/api/models/open-folder', async (req, res) => {
   }
 });
 
+app.post('/api/utils/prepare-picker', jsonRoute(async (req, res) => {
+  res.json(await requestPicker('warm'));
+}));
+
 // 弹出 Windows 原生文件选择对话框
 app.post('/api/utils/select-file', async (req, res) => {
   try {
     const { title, filter, initialPath } = req.body || {};
-    const result = await openNativeFilePicker(title, filter, initialPath);
+    const result = await requestPicker('file', { title, filter, initialPath });
     res.json(result);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
@@ -426,7 +497,7 @@ app.post('/api/utils/select-file', async (req, res) => {
 app.post('/api/utils/select-folder', async (req, res) => {
   try {
     const { title, initialPath } = req.body || {};
-    const result = await openNativeFolderPicker(title, initialPath);
+    const result = await requestPicker('folder', { title, initialPath });
     res.json(result);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
@@ -513,7 +584,7 @@ app.post('/api/server/start', async (req, res) => {
         baseName = path.basename(modelPath);
       }
       const ggufMeta = readGgufMetadata(modelPath);
-      const singleModelObj = { filename: baseName, ggufMeta };
+      const singleModelObj = { filename: baseName, ggufMeta, apiAlias: getModelMetadata(baseName)?.apiAlias };
       const result = await llamaManager.startServer({
         mode: 'single',
         executablePath: executable,
@@ -903,6 +974,9 @@ app.post('/api/test-chat', jsonRoute((req, res) => {
 
   const llamaReqBody = JSON.stringify({
     ...(targetModel ? { model: targetModel } : {}),
+    ...(req.body?.chat_template_kwargs?.enable_thinking === false
+      ? { chat_template_kwargs: { enable_thinking: false } }
+      : {}),
     messages,
     stream,
     temperature,
@@ -1082,9 +1156,11 @@ export async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   closeRegistration?.();
+  shutdownSignal.abort();
+  closePicker();
   server.close();
   server.closeAllConnections();
-  const results = await Promise.allSettled([llamaManager.stopServer(), hfDownloader.shutdown()]);
+  const results = await Promise.allSettled([llamaManager.stopServer(), hfDownloader.shutdown(), environmentTask]);
   for (const result of results) {
     if (result.status === 'rejected') {
       console.error('停止子进程失败:', result.reason);

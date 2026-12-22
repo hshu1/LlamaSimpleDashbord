@@ -277,10 +277,6 @@ export default function HomeView({
 
   const hasDraft = Object.hasOwn(draftParamsByModel, selectedModel);
   const selectedPresetId = hasDraft ? presetByModel[selectedModel] : null;
-  const appliedPreset = presetList.find(p => p.id === selectedPresetId);
-  const parameterSource = appliedPreset ? '已套用「' + appliedPreset.name + '」'
-    : hasDraft ? '自定义参数'
-    : models.find(m => m.filename === selectedModel)?.launchParams ? '模型记忆参数' : '继承全局参数，按模型推断类型';
 
   // 包装 setParams：同步更新当前焦点模型的独立草稿参数
   const setParams = useCallback((nextOrUpdater, presetId = null) => {
@@ -320,7 +316,9 @@ export default function HomeView({
     if (!modelSearch.trim()) return list;
     const q = modelSearch.toLowerCase();
     return list.filter(m => 
-      m.filename.toLowerCase().includes(q) || 
+      m.filename.toLowerCase().includes(q) ||
+      m.customName?.toLowerCase().includes(q) ||
+      m.apiAlias?.toLowerCase().includes(q) ||
       (m.family && m.family.toLowerCase().includes(q)) ||
       (m.quant && m.quant.toLowerCase().includes(q))
     );
@@ -417,7 +415,7 @@ export default function HomeView({
     if (!isRouterMode) {
       if (!serverStatus?.activeModel) return [];
       return [{
-        id: serverStatus.activeModel.replace(/\.gguf$/i, ''),
+        id: serverStatus.activeAlias || serverStatus.activeModel.replace(/\.gguf$/i, ''),
         filename: serverStatus.activeModel,
         status: 'loaded',
         params: serverStatus.currentParams || params
@@ -1478,7 +1476,7 @@ export default function HomeView({
                           wordBreak: 'break-all',
                           lineHeight: '1.35'
                         }}>
-                          {m.filename}
+                          <span title={m.filename}>{m.customName || m.filename}</span>
                         </div>
                         <div style={{
                           display: 'flex',
@@ -2030,7 +2028,6 @@ export default function HomeView({
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Sliders size={16} style={{ color: 'var(--primary)' }} />
               <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0 }}>本次启动参数</h3>
-              <small aria-live="polite">{parameterSource}</small>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
