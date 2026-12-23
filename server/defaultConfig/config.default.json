@@ -30,9 +30,6 @@
   "hfMirror": "https://hf-mirror.com",
   "customMirrors": [
     "https://hf-mirror.com",
-    "https://huggingface.modelscope.cn",
-    "https://mirrors.tuna.tsinghua.edu.cn/huggingface",
-    "https://ai.gitcode.com/models",
     "https://huggingface.co"
   ],
   "hfToken": "",

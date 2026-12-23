@@ -1,7 +1,7 @@
 import test from 'node:test';
 import path from 'node:path';
 import { parseNvidia } from './hardware.js';
-import { selectCudaVersion } from '../setup_env.mjs';
+import { selectCudaVersion } from './cudaAssets.js';
 import assert from 'node:assert/strict';
 import { ensureEnvironment, environmentCandidates, selectWindowsBuild, resolveWindowsBuild, parseWindowsAssets } from './environment.js';
 

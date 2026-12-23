@@ -5,12 +5,13 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const projectRoot = path.resolve(__dirname, '..');
 
 const isWin = process.platform === 'win32';
 const nodeExec = process.execPath;
 
-const serverScript = path.join(__dirname, 'server', 'index.js');
-let viteScript = path.join(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
+const serverScript = path.join(projectRoot, 'server', 'index.js');
+let viteScript = path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js');
 
 if (!fs.existsSync(viteScript)) {
   viteScript = 'vite';
@@ -18,15 +19,15 @@ if (!fs.existsSync(viteScript)) {
 
 // 1. 启动 Express 后端 API (Port 5175, 支持热重载, 开发模式)
 const serverProcess = spawn(nodeExec, ['--watch', serverScript], {
-  cwd: __dirname,
+  cwd: projectRoot,
   stdio: 'inherit',
   env: { ...process.env, PORT: '5175', NODE_ENV: 'development' }
 });
 
 // 2. 启动 Vite 前端服务 (Port 5173) 直接通过 node 调用 vite.js，避免 Windows 下 .cmd spawn EINVAL 错误
 const viteProcess = fs.existsSync(viteScript)
-  ? spawn(nodeExec, [viteScript], { cwd: __dirname, stdio: 'inherit', env: { ...process.env, NODE_ENV: 'development' } })
-  : spawn(isWin ? 'npx.cmd' : 'npx', ['vite'], { cwd: __dirname, stdio: 'inherit', shell: isWin, env: { ...process.env, NODE_ENV: 'development' } });
+  ? spawn(nodeExec, [viteScript], { cwd: projectRoot, stdio: 'inherit', env: { ...process.env, NODE_ENV: 'development' } })
+  : spawn(isWin ? 'npx.cmd' : 'npx', ['vite'], { cwd: projectRoot, stdio: 'inherit', shell: isWin, env: { ...process.env, NODE_ENV: 'development' } });
 
 let isShuttingDown = false;
 function cleanup() {

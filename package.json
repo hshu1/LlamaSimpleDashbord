@@ -5,14 +5,15 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "setup": "node setup_env.mjs",
-    "dev": "node dev.js",
+    "setup": "node scripts/setup_env.mjs",
+    "dev": "node scripts/dev.js",
     "dev:client": "vite",
     "dev:server": "node server/index.js",
     "server": "node server/index.js",
-    "prestart": "npm run build",
+    "prestart": "node packaging/frontend.mjs --if-needed",
     "start": "node server/index.js",
-    "build": "vite build",
+    "build": "node packaging/frontend.mjs",
+    "release": "python -P packaging/release.py",
     "preview": "vite preview"
   },
   "dependencies": {

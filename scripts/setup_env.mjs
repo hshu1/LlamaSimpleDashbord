@@ -4,10 +4,14 @@ import { spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { compareVersions, extractWinCudaAssets, selectCudaVersion } from '../server/cudaAssets.js';
+
+export { compareVersions, extractWinCudaAssets, selectCudaVersion };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const WORKSPACE_ROOT = path.resolve(__dirname, '..');
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const WORKSPACE_ROOT = path.resolve(PROJECT_ROOT, '..');
 
 const REPO = 'ggml-org/llama.cpp';
 const API_BASE = `https://api.github.com/repos/${REPO}`;
@@ -18,7 +22,7 @@ LlamaSimpleDashbord 环境一键初始化脚本
 自动创建 models/ 并安装 llama.cpp Windows 版，优先选择兼容的 CUDA 包，否则安装纯 CPU 包。
 
 用法:
-  node setup_env.mjs [选项]
+  node scripts/setup_env.mjs [选项]
   npm run setup -- [选项]
 
 选项:
@@ -33,10 +37,10 @@ LlamaSimpleDashbord 环境一键初始化脚本
   -h, --help                显示此帮助信息
 
 示例:
-  node setup_env.mjs
-  node setup_env.mjs --cuda 12.4
-  node setup_env.mjs --gh-proxy https://ghfast.top/
-  node setup_env.mjs --dir ../llamacpp_cuda --dry-run
+  node scripts/setup_env.mjs
+  node scripts/setup_env.mjs --cuda 12.4
+  node scripts/setup_env.mjs --gh-proxy https://ghfast.top/
+  node scripts/setup_env.mjs --dir ../llamacpp_cuda --dry-run
 `);
 }
 
@@ -76,17 +80,6 @@ function parseArgs(argv) {
     else throw new Error(`未知参数: ${arg}（运行 --help 查看可用参数）`);
   }
   return opts;
-}
-
-export function compareVersions(a, b) {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const diff = (pa[i] || 0) - (pb[i] || 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
 }
 
 function detectDriverCudaVersion() {
@@ -212,26 +205,6 @@ function hasCpuBuild(assets) {
   return assets?.some(a => a.name.endsWith('-bin-win-cpu-' + process.arch + '.zip'));
 }
 
-export function extractWinCudaAssets(release) {
-  const assets = Array.isArray(release?.assets) ? release.assets : [];
-  const mainAssets = new Map();
-  const cudartAssets = new Map();
-
-  for (const asset of assets) {
-    const mainMatch = asset.name.match(/^llama-.+-bin-win-cuda-(\d+\.\d+)-x64\.zip$/i);
-    if (mainMatch) {
-      mainAssets.set(mainMatch[1], asset);
-      continue;
-    }
-    const rtMatch = asset.name.match(/^cudart-llama-bin-win-cuda-(\d+\.\d+)-x64\.zip$/i);
-    if (rtMatch) {
-      cudartAssets.set(rtMatch[1], asset);
-    }
-  }
-
-  return { mainAssets, cudartAssets };
-}
-
 async function resolveRelease(requestedTag) {
   if (requestedTag && requestedTag !== 'latest') {
     try {
@@ -277,32 +250,6 @@ async function resolveRelease(requestedTag) {
   const stable = candidates.find(c => !c.release.prerelease);
   if (stable) return { ...stable, isStable: true };
   return { ...candidates[0], isStable: false };
-}
-
-export function selectCudaVersion(mainAssets, requestedCuda, driverCuda) {
-  const available = [...mainAssets.keys()].sort((a, b) => compareVersions(b, a)); // 降序
-
-  if (requestedCuda === 'cpu') return { selected: null, available, reason: '手动选择纯 CPU 版' };
-  if (requestedCuda !== 'auto') {
-    const normalized = requestedCuda.replace(/^cuda[-_]?/i, '');
-    if (!mainAssets.has(normalized)) {
-      throw new Error(`当前 Release 未提供 CUDA ${normalized}，可用版本: ${available.join(', ')}`);
-    }
-    return { selected: normalized, available, reason: '用户手动指定' };
-  }
-
-  if (driverCuda) {
-    const compatible = available.find(v => compareVersions(v, driverCuda) <= 0);
-    if (compatible) {
-      return {
-        selected: compatible,
-        available,
-        reason: `驱动报告 CUDA ${driverCuda}，选择不高于该版本的最高可用包 ${compatible}`
-      };
-    }
-    return { selected: null, available, reason: '没有不高于驱动报告版本的 CUDA 包，自动选择纯 CPU 版' };
-  }
-  return { selected: null, available, reason: '未检测到可用的 NVIDIA CUDA 驱动，自动选择纯 CPU 版' };
 }
 
 function applyGhProxy(url, ghProxy) {
@@ -399,7 +346,7 @@ async function main() {
   console.log('============================================================');
   console.log('  🦙 LlamaSimpleDashbord 同级运行环境初始化工具');
   console.log('============================================================');
-  console.log(`项目目录: ${__dirname}`);
+  console.log(`项目目录: ${PROJECT_ROOT}`);
   console.log(`工作根目录 (同级父目录): ${WORKSPACE_ROOT}`);
 
   const driverCuda = detectDriverCudaVersion();

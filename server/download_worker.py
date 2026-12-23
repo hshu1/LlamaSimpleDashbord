@@ -225,6 +225,9 @@ def download_stream(repo_id, filename, local_dir, endpoint, token=None):
 
 
 def main():
+    # The portable interpreter runs in isolated mode and ignores PYTHONIOENCODING.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="HuggingFace GGUF Downloader")
     parser.add_argument("--repo_id", required=True, help="Hugging Face Repository ID (e.g., empero-ai/Qwen3.8-9B-GGUF)")
     parser.add_argument("--filename", required=True, help="GGUF Filename (e.g., Qwen3.8-9B-Q4_K_M.gguf)")

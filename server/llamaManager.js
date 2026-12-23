@@ -1,15 +1,13 @@
+import { configDir } from './paths.js';
 import { createInterface } from 'node:readline';
 import { spawn, execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import EventEmitter from 'events';
 import http from 'http';
-import { fileURLToPath } from 'url';
 import { normalizeModelParams, resolveModelParams, readExtraOptions, tokenizeArgs } from '../src/utils/launchArgs.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROUTER_INI_PATH = path.join(__dirname, 'config', 'router_models.ini');
+const ROUTER_INI_PATH = path.join(configDir, 'router_models.ini');
 /**
  * 提取纯净模型别名（去除 .gguf 后缀）
  */

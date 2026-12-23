@@ -10,8 +10,14 @@ import { resolveActualTheme } from './theme/themeConfig.js';
 
 export default function App() {
   
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(() => window.location.hash === '#setup');
   const [isDownloadOpen, setIsDownloadOpen] = useState(false);
+
+  useEffect(() => {
+    if (window.location.hash === '#setup') {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, []);
 
   const [theme, setTheme] = useState(() => localStorage.getItem('lamma_theme') || 'system');
   const [config, setConfig] = useState(null);
@@ -580,6 +586,7 @@ export default function App() {
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       {/* 顶部导航 */}
       <Header
+        pausedDownloads={downloadJobs.filter(job => job.restored && job.status === 'paused').length}
         theme={theme}
         onThemeChange={handleThemeChange}
         onDownloadClick={() => setIsDownloadOpen(true)}

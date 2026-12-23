@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 title LlamaSimpleDashbord - 环境一键初始化 (llama.cpp CUDA + models)
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 where node >nul 2>nul
 if errorlevel 1 (
@@ -10,7 +10,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-node setup_env.mjs %*
+node scripts\setup_env.mjs %*
 set "EXIT_CODE=%errorlevel%"
 
 echo.

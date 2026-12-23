@@ -1,286 +1,257 @@
-# 🦙 Llama.cpp 调度控制台
+# Llama.cpp 调度控制台
 
-<p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="License MIT" />
-  <img src="https://img.shields.io/badge/Node.js-%3E%3D18.0.0-339933.svg?style=flat-square&logo=node.js" alt="Node.js Version" />
-  <img src="https://img.shields.io/badge/React-18.3.1-61DAFB.svg?style=flat-square&logo=react" alt="React 18" />
-  <img src="https://img.shields.io/badge/Vite-6.2.0-646CFF.svg?style=flat-square&logo=vite" alt="Vite 6" />
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4.svg?style=flat-square&logo=windows" alt="Platform Support" />
-  <img src="https://img.shields.io/badge/PRs-欢迎贡献-brightgreen.svg?style=flat-square" alt="PRs Welcome" />
-</p>
+> 面向本地 GGUF 模型管理、llama.cpp 进程调度与 HuggingFace 多源下载的轻量桌面控制台（Windows）。
 
-<p align="center">
-  一款适配 <strong>Llama.cpp</strong> 调度控制台与 <strong>HuggingFace GGUF</strong> 模型管理中枢。可以便捷管理配置启动以及模型下载。
-</p>
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078D4.svg)](https://github.com/hshu1/LlamaSimpleDashbord)
+[![Node.js](https://img.shields.io/badge/Node.js-24-339933.svg)](https://nodejs.org/)
+[![React](https://img.shields.io/badge/React-18-61DAFB.svg)](https://react.dev/)
 
-<p align="center">
-  <img src="./doc/images/dashboard_preview.png" alt="Llama.cpp 控制台极简三列流水线看板" width="100%" />
-</p>
+## 底层推理引擎
 
----
+本控制台用于可视化管理与调度开源推理引擎 [llama.cpp](https://github.com/ggml-org/llama.cpp)。发布包不包含推理引擎和模型文件，首次使用时可通过内置的「环境检测」自动下载官方发行包，或直接前往其 Releases 页面手动准备：
 
-## 📑 目录
+- <https://github.com/ggml-org/llama.cpp/releases>
 
-- [✨ 核心亮点](#-核心亮点)
-- [🏃 快速开始](#-快速开始)
-  - [方式 1: Windows 一键启动（推荐）](#方式-1-windows-一键启动推荐)
-  - [方式 2: 命令行开发与生产模式](#方式-2-命令行开发与生产模式)
-- [📖 极简操作流水线](#-极简操作流水线)
-- [🌐 多源 HuggingFace 下载中心](#-多源-huggingface-下载中心)
-- [🔌 第三方客户端与 OpenAI API 接入](#-第三方客户端与-openai-api-接入)
-- [📂 目录结构说明](#-目录结构说明)
-- [🛠️ 技术栈清单](#️-技术栈清单)
-- [🤝 参与贡献](#-参与贡献)
-- [📄 开源协议 (MIT License)](#-开源协议-mit-license)
+## 目录
 
----
+- [项目简介](#项目简介)
+- [核心特性](#核心特性)
+- [界面预览](#界面预览)
+- [快速开始](#快速开始)
+- [常用操作](#常用操作)
+- [OpenAI API 接入](#openai-api-接入)
+- [常见问题](#常见问题)
+- [参与贡献](#参与贡献)
+- [License](#license)
 
-## ✨ 核心亮点
+## 项目简介
 
-- 🎨 **扁平极简的 UI 风格**：采用现代化扁平与去后台化设计，告别繁琐侧边栏与复杂多级跳转，提供沉浸清爽的三态主题与一站式直观看板。
-- ⚡ **简单易用的管理**：本地 GGUF 模型秒级载入与一键点火启动、灵活预设方案调优、多源 HuggingFace 高速断点续传下载及 OpenAI 标准接口无缝兼容。
+Llama.cpp 调度控制台适合以下场景：
 
----
+- 本地部署和切换多个 GGUF 大模型
+- 按显存预算快速选择或微调启动参数
+- 需要通过镜像源高速下载并断点续传 HuggingFace 模型
+- 需要为 Cherry Studio、Chatbox 或自研脚本提供稳定的本地 OpenAI 兼容接口
 
-## 🏃 快速开始
+核心价值：
 
-### 环境依赖
+- 单页三列流水线看板，无需在多级后台菜单中来回切换
+- 自动识别硬件与 CUDA 版本，降低配置 `llama-server` 的门槛
+- 支持单模型与多模型路由模式，所有配置和记录均保存在本地
 
-- **Node.js**: `>= 18.0.0` (推荐 LTS 版本，支持内置 `node:sqlite`)
-- **Python**: `>= 3.8` (用于 HuggingFace 多线程下载模块，需预装 `pip install huggingface_hub`)
-- **llama.cpp** 可在控制台的「系统设置 → 运行环境与目录」中点击「环境检测」。已有安装会执行 `llama-server.exe --version` 检查。检测仅在本地进行。缺少程序时，点击「安装 llama.cpp」后，控制台才从官方 GitHub 下载 Windows 发行包，校验 SHA-256 并解压到项目的 `bin/llama-runtime/`，验证成功后自动保存程序路径。
-  - GitHub API 返回 403、429 或不可用时，控制台会从[官方发布页](https://github.com/ggml-org/llama.cpp/releases)读取安装包信息。每个压缩包都要通过对应的 SHA-256 校验。如果发布页也无法访问，可在其他设备上下载并解压主程序及配套 CUDA 运行库，将完整目录复制到本机，再选择其中的 `llama-server.exe` 并保存。
-  - 检测结果分别显示显卡型号、NVIDIA 驱动支持的 CUDA 版本、程序目录中的运行库和 llama.cpp 实际识别的设备。Windows x64 按驱动报告的版本选择不高于它的最高可用 CUDA 包。没有可用的 NVIDIA 驱动、没有匹配包或使用 Windows ARM64 时，点击安装后使用纯 CPU 版。已安装且可用的程序会保留。
-  - 独立安装脚本也支持纯 CPU 安装，可运行 `node setup_env.mjs --cuda cpu`。
-  - 「自动扫描路径」只查找本地路径。手动选择模型目录后需保存配置。监听地址、端口和多模型路由在「服务监听与网络」中设置。
+## 核心特性
 
----
+- 本地模型管理：自动扫描本地 GGUF 模型目录，支持重命名与快速切换
+- 预设与显存估算：内置 8K / 32K / 64K 及混合卸载等多种预设，实时估算显存占用并按模型能力自动置灰不支持的参数
+- 多模型并行路由：支持 Router 路由模式，可按需自动加载多个模型并配置空闲休眠
+- 环境检测与自动安装：本地检测显卡型号、NVIDIA 驱动 CUDA 版本与设备识别结果，支持从官方 GitHub 拉取对应发行包并执行 SHA-256 校验（无可用 GPU 时回退纯 CPU 版）
+- 多源下载与断点续传：支持 HuggingFace 命令行、网页直链与 `Repo/File` 格式解析，支持自定义镜像源、模型收藏与暂停续传
+- 内置测试与日志：提供网页 Playground 流式对话、原生 WebUI 快捷入口和实时终端日志流
+- OpenAI 协议兼容：默认暴露 `http://127.0.0.1:8080/v1`，可直接接入主流第三方客户端
+- 便携运行与本地存储：提供 Windows x64 便携包与托盘启动器；数据基于 Node.js 原生 `node:sqlite` 本地持久化，离线可用
 
-### 方式 1: Windows 一键启动（推荐）
+## 界面预览
 
-在项目根目录下，直接双击运行：
+### 1. 主控制台与多模型路由
+
+<img src="./doc/images/dashboard_preview.jpg" alt="主控制台与多模型路由" width="100%" />
+
+对应功能点：
+
+- 顶部展示多模型路由网关运行状态、端口、显存占用与快捷控制（收起终端、复制端点、WebUI、重启/停止）
+- 中部支持网关日志与单模型日志分栏实时查看，并可切换至快速推断对话
+- 下方三列流水线分别管理已有模型、预设模板套用以及本次启动参数与显存预估
+
+### 2. 系统设置与环境检测
+
+<img src="./doc/images/settings_env.png" alt="系统设置与环境检测" width="100%" />
+
+对应功能点：
+
+- 一键检测本机显卡型号、NVIDIA 驱动支持的 CUDA 版本及匹配的推理引擎版本
+- 支持自动扫描路径、手动选择 `llama-server.exe` 与本地 GGUF 模型目录
+- 配置持久化至本地 SQLite，支持一键恢复出厂默认配置
+
+### 3. 模型快捷解析与下载
+
+<img src="./doc/images/download_parse.png" alt="模型快捷解析与下载" width="100%" />
+
+对应功能点：
+
+- 粘贴 `hf download` 命令或 HuggingFace 链接自动解析仓库与 GGUF 文件名
+- 支持切换下载源/镜像端点与配置 HF Access Token
+- 支持自定义模型名称、备注，一键仅加入收藏或收藏并立即下载
+
+### 4. 实时下载任务管理
+
+<img src="./doc/images/download_tasks.png" alt="实时下载任务管理" width="100%" />
+
+对应功能点：
+
+- 实时展示全局下行速率、单任务进度、已下载体积与预计剩余时间
+- 按下载中、已暂停、已完成与异常状态分类筛选，支持单任务或全部暂停与续传
+
+### 5. 本地已有模型管理
+
+<img src="./doc/images/local_models.png" alt="本地已有模型管理" width="100%" />
+
+对应功能点：
+
+- 按名称、API 别名、量化类型或显示状态检索本地 GGUF 模型
+- 支持重命名、复制 API 别名、隐藏/标记失效、打开所在目录与直接启动
+
+## 快速开始
+
+### Windows 便携版（推荐）
+
+便携包已内置 Node.js 与 Python 运行时，启动器依赖 Windows .NET Framework 4.x，不包含推理引擎与模型。
+
+1. 将便携版 ZIP 解压到任意可写目录，双击 `LlamaSimpleDashboard.exe`。
+2. 首次启动会自动打开浏览器设置页，点击「环境检测」按提示下载安装 `llama.cpp`，或手动选择已有的 `llama-server.exe`。
+3. 将 GGUF 模型放入 `models` 目录，或在设置中选择已有模型目录并保存。
+4. 回到主页选择模型与预设方案，点击启动服务即可使用。
+
+运行与升级说明：
+
+- 再次双击 `LlamaSimpleDashboard.exe` 会停止旧实例（含推理服务与下载任务）并重新启动。
+- 关闭浏览器不会停止推理；关闭启动器窗口会最小化到系统托盘，右键托盘图标可重启、查看日志或退出。
+- 升级前请先从托盘退出并备份 `config`，仅替换 EXE、`app` 和 `runtime`，保留 `config`、`models`、`logs` 与 `llamacpp_cuda`。
+
+### 准备推理引擎与模型
+
+- 在「系统设置 -> 运行环境与目录」点击「环境检测」，仅在本地校验现有 `llama-server.exe --version` 与硬件环境。
+- 缺少引擎时点击「安装 llama.cpp」，控制台将按驱动支持的最高 CUDA 版本下载官方包、校验 SHA-256 并解压至 `bin/llama-runtime/`；若无可用 NVIDIA 驱动或为 ARM64 设备，则安装纯 CPU 版。
+- 如无法访问 GitHub，可在其他设备下载并解压官方发行包及配套 CUDA 运行库，复制到本机后手动选择 `llama-server.exe` 保存即可。
+- 支持通过命令行脚本独立初始化环境：`npm run setup -- --cuda cpu`（或 `node scripts/setup_env.mjs`）。
+
+### 从源码运行
+
+环境要求：
+
+- Windows 10 / 11（64 位）
+- Node.js 24 x64（需支持内置 `node:sqlite`）
+- Python >= 3.8（用于下载模块，需安装 `pip install huggingface_hub`）
+
+克隆并安装依赖：
+
+```bash
+git clone -b muti https://github.com/hshu1/LlamaSimpleDashbord.git
+cd LlamaSimpleDashbord
+npm ci
+```
+
+日常使用（Windows 一键启动，按需构建前端并打开 `http://127.0.0.1:5175`）：
 
 ```bat
 start.bat
 ```
 
-再次双击 `start.bat` 会先停止本项目上一实例管理的模型服务和下载任务，再启动新控制台。旧窗口正常退出时自动关闭，启动失败时保留错误提示。其他软件占用端口时不会强制结束其进程。
+命令行开发与生产模式：
 
-启动成功后，默认浏览器会打开控制台界面。
-```
-👉 控制台界面: http://127.0.0.1:5175
-```
-
-控制台仅监听本机回环地址，无需登录。安装依赖并完成前端构建后，使用本地 llama-server 和已下载的 GGUF 模型即可离线聊天。
-
-可在主机上通过 `LLAMA_SERVER_EXECUTABLE` 指定该文件的绝对路径。升级前存储的 HF Token 需要在下载面板针对所用的 HTTPS 镜像重新保存一次。
-
----
-
-### 方式 2: 命令行开发与生产模式
-
-#### 1. 克隆仓库并安装依赖
 ```bash
-git clone https://github.com/hshu1/lammaManage.git
-cd lammaManage
-npm install
-```
-
-#### 2. 开发模式 (前端 Vite HMR + 后端热重载)
-```bash
+# 开发模式（前端 Vite: 5173，后端 API: 5175）
 npm run dev
-```
-* **前端开发服务 (Vite)**: `http://localhost:5173`
-* **后端 API 接口**: `http://localhost:5175`
 
-#### 3. 生产模式 (前端构建并由 Express 单端口托管)
-```bash
-# 自动构建前端并启动服务。Windows 下双击 start.bat 也会自动构建源码。
+# 生产模式（按需构建前端并由后端单端口托管: 5175）
 npm start
-# 浏览器访问: http://127.0.0.1:5175
+
+# 仅强制重新构建前端
+npm run build
 ```
 
----
+### 构建便携包
 
-## 📖 极简操作流水线
+构建环境需要 Windows x64、.NET Framework 4.x (`csc.exe`)、Node.js 24 x64 及完整安装的 CPython x64。在仓库根目录执行：
 
-```mermaid
-graph LR
-    A[1. 导入/下载 GGUF 模型] --> B[2. 选择模型与预设方案]
-    B --> C[3. 实时显存预估与微调]
-    C --> D[4. 一键点火启动推理]
-    D --> E[5. 网页 Playground 测试 / 第三方客户端接入]
+```bat
+npm ci
+python -m pip install huggingface_hub packaging
+scripts\release.bat
 ```
 
-1. **选择模型**：在左侧「本地模型库」选中目标模型（或在右上角「下载中心」粘贴 HuggingFace 地址极速下载）。
-2. **选择预设方案**：在中间列直接点击推荐方案（例如 **方案 A 32K**、**日常轻量 8K** 或 **纯 GPU 64K**），右侧参数面板将毫秒级自动填充最佳参数组合。
-3. **确认显存与启动**：观察右侧底部的「显存估算面板」，确认符合硬件预算后，点击 **「🚀 确认参数并启动服务」**。
-4. **测试与接入**：
-   - 点击状态岛的 **「Playground」** 直接在网页内测试流式输出；
-   - 或点击 **「打开 WebUI」** 进入 Llama.cpp 原生交互界面；
-   - 或将 `http://127.0.0.1:8080/v1` 填入 Cherry Studio 等客户端畅享推理！
+打包脚本会构建前端、编译启动器、收集运行时并执行自动化冒烟校验，通过后输出便携版 ZIP 至 `release/` 目录。
 
----
+## 常用操作
 
-## 🌐 多源 HuggingFace 下载中心
+| 目标 | 入口 | 说明 |
+| --- | --- | --- |
+| 选择并启动模型 | 首页三列看板 | 选中本地 GGUF 与预设方案，确认显存后启动 |
+| 网页对话测试 | 顶部状态栏 -> `Playground` | 直接在控制台内验证流式输出 |
+| 打开原生界面 | 顶部状态栏 -> `打开 WebUI` | 跳转到 `llama-server` 原生 Web 界面 |
+| 下载与收藏模型 | `添加模型` / 下载中心 | 粘贴 HF 链接或命令，支持镜像测速与断点续传 |
+| 继续中断的下载 | `添加模型 -> 实时下载任务 -> 已暂停` | 点击「继续下载」复用同目录临时文件 |
+| 环境检测与安装 | `系统设置 -> 运行环境与目录` | 检测 GPU/CUDA 状态，安装或切换 `llama-server.exe` |
+| 配置端口与路由 | `系统设置 -> 服务监听与网络` | 调整监听地址、端口以及多模型路由参数 |
+| 查看运行日志 | 控制台日志面板 / 托盘右键 | 实时查看推理引擎与服务状态输出 |
 
-支持在下载中心顶部直接粘贴各种形式的模型地址或命令：
+## OpenAI API 接入
 
-```text
-# 格式 1: 命令行格式
-hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf
+推理服务启动后默认监听 `http://127.0.0.1:8080`，提供标准 OpenAI 兼容端点。
 
-# 格式 2: HuggingFace 网页直链
-https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/blob/main/qwen2.5-7b-instruct-q4_k_m.gguf
+### 第三方客户端（Cherry Studio / NextChat / Chatbox）
 
-# 格式 3: 极简 Repo/Filename 形式
-Qwen/Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m.gguf
-```
+- API 类型：OpenAI 兼容
+- Base URL：`http://127.0.0.1:8080/v1`
+- API Key：任意非空字符串（例如 `not-needed`）
+- 模型名称：当前运行的模型名或 `default`
 
-- 支持一键 **收藏模型** 与 **断点续传**；
-- 多镜像源自动测速与选择，保障国内无障碍高速下载。
+### Python 调用示例
 
----
-
-## 🔌 第三方客户端与 OpenAI API 接入
-
-Llama.cpp 服务启动后将默认监听 `http://127.0.0.1:8080`，提供完整的 OpenAI 协议端点。
-
-### 1. Cherry Studio / NextChat / Chatbox 客户端配置
-- **API 类型**: `OpenAI API 兼容`
-- **Base URL**: `http://127.0.0.1:8080/v1`
-- **API Key**: 随意填写（例如 `123456`）
-- **模型名称**: 填写当前运行的模型名称或 `default`
-
-### 2. Python (OpenAI SDK) 调用示例
 ```python
 from openai import OpenAI
 
-client = OpenAI(
-    base_url="http://127.0.0.1:8080/v1",
-    api_key="not-needed"
-)
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="not-needed")
 
 response = client.chat.completions.create(
     model="default",
-    messages=[
-        {"role": "system", "content": "你是一个严谨且乐于助人的 AI 助手。"},
-        {"role": "user", "content": "请用一段话简述量子计算的基本原理。"}
-    ],
-    stream=True
+    messages=[{"role": "user", "content": "请简述量子计算的基本原理。"}],
+    stream=True,
 )
 
 for chunk in response:
-    content = chunk.choices[0].delta.content or ""
-    print(content, end="", flush=True)
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-### 3. cURL 命令行验证
+### cURL 验证
+
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "default",
-    "messages": [{"role": "user", "content": "你好！"}]
-  }'
+  -d '{"model":"default","messages":[{"role":"user","content":"你好"}]}'
 ```
 
----
+## 常见问题
 
-## 📂 目录结构说明
+### 1. 下载中心支持哪些格式的模型地址？
 
-```
-lammaManage/
-├── package.json                    # 项目依赖、构建指令与开源元数据
-├── vite.config.js                  # Vite 编译配置与后端 API 代理
-├── dev.js                          # 一键前后端热更新调试启动器
-├── start.bat                       # Windows 一键生产运行脚本
-├── index.html                      # 前端 HTML 入口
-├── LICENSE                         # MIT 开源许可证文件
-├── README.md                       # 详细中英文项目文档
-├── doc/                            # 设计规范、架构文档与演示预览图
-│   ├── images/                     # UI 界面高清截图
-│   ├── 当前存储设计方案.md          # JSON + SQLite 分层存储规范
-│   └── 界面布局与交互设计规范.md    # 极简单页流水线看板规范
-│
-├── server/                         # 后端服务层 (Node.js + Express + SQLite)
-│   ├── index.js                    # Express 主入口 (路由、静态托管、SSE 事件总线)
-│   ├── db.js                       # SQLite 数据持久化与数据库迁移
-│   ├── configManager.js            # 混合配置分层合并引擎
-│   ├── llamaManager.js             # llama-server 进程生命周期调度与日志分流
-│   ├── modelManager.js             # 本地 GGUF 智能扫描与文件系统交互
-│   ├── hfDownloader.js             # HuggingFace 任务队列与下载状态机
-│   ├── download_worker.py          # Python 多线程高速下载 Worker
-│   ├── defaultConfig/              # 📦 初始出厂基准数据 (只读 JSON)
-│   │   ├── config.default.json
-│   │   └── bookmarks.default.json
-│   └── config/                     # 💾 运行时数据库目录 (自动生成)
-│       └── lamma.db
-│
-└── src/                            # 前端核心源码 (React 18 + Vite)
-    ├── main.jsx                    # React 根节点挂载
-    ├── App.jsx                     # 全局状态管理、主题控制与 SSE 实时同步
-    ├── index.css                   # 极简 Slate 色系与 Glassmorphism 设计系统
-    ├── api/
-    │   └── client.js               # RESTful API 请求库与 SSE 订阅器
-    ├── theme/
-    │   └── themeConfig.js          # 色彩规范令牌与三态主题转换器
-    ├── utils/
-    │   ├── vramCalculator.js       # 核心显存精细估算引擎
-    │   ├── hfParser.js             # HuggingFace 命令行智能正则解析器
-    │   └── formatters.js           # 数据单位与时间格式化工具
-    └── components/                 # 现代化组件库
-        ├── Header.jsx              # 顶部导航栏与快捷操作入口
-        ├── HomeView.jsx            # 🎛️ 核心三列流水线看板与灵动状态岛
-        ├── DownloadTab.jsx         # 🌐 HuggingFace 极速下载与收藏中心
-        ├── SettingsTab.jsx         # ⚙️ 系统设置与 OpenAI 接口接入指南
-        ├── PresetModal.jsx         # ⚡ 方案创建与微调弹窗
-        ├── ResetPresetsModal.jsx   # 🔄 方案重置与恢复管理弹窗
-        ├── FileBrowserModal.jsx    # 📁 原生文件/目录选择与浏览模态框
-        ├── LogViewer.jsx           # 终端实时日志监视器 (ANSI 色彩高亮)
-        ├── ChatPlayground.jsx      # 简易对话测试 Playground
-        └── Toast.jsx               # 全局浮动状态通知系统
-```
+支持以下三种格式，直接粘贴到下载框即可自动解析：
 
----
+- 命令行：`hf download hf://org/repo/model.gguf`
+- 网页链接：`https://huggingface.co/org/repo/blob/main/model.gguf`
+- 简写路径：`org/repo/model.gguf`
 
-## 🛠️ 技术栈清单
+### 2. 下载中途重启程序后如何续传？
 
-| 维度 | 技术选型 | 说明 |
-| :--- | :--- | :--- |
-| **前端框架** | React 18.3.1 + Vite 6.2.0 | 高性能单页应用，毫秒级 HMR 热更新 |
-| **UI 图标库** | Lucide React | 现代化矢量图标体系 |
-| **设计系统** | Vanilla CSS + CSS Variables | 响应式布局、毛玻璃特效与 Slate 调色盘 |
-| **后端运行环境** | Node.js (ES Modules) | 原生 ESM 模块系统支持 |
-| **Web 框架** | Express 4.21.2 | 轻量可靠的 REST API 与静态资源托管 |
-| **实时通信** | Server-Sent Events (SSE) | 毫秒级单向事件流推送（日志/进度/状态） |
-| **数据持久化** | `node:sqlite` (Node 原生) | 零外部二进制依赖的轻量嵌入式数据库 |
-| **下载引擎** | Python 3 + `huggingface_hub` | 稳定高效的多线程断点续传加速下载 |
+进入「添加模型 -> 实时下载任务 -> 已暂停」点击「继续下载」。使用相同下载源且远端支持断点续传时，会自动复用原模型目录中的临时文件。若更换了安装目录或无历史记录，向原目录重新添加同一任务即可。
 
----
+### 3. 环境变量与敏感凭据如何处理？
 
-## 🤝 参与贡献
+- 可通过环境变量 `LLAMA_SERVER_EXECUTABLE` 指定 `llama-server.exe` 的绝对路径。
+- 控制台默认仅监听本机回环地址 `127.0.0.1:5175`，无需登录；准备引擎与模型后可完全离线使用。
+- 升级前保存的 HF Token 需在下载面板针对所用 HTTPS 镜像重新保存一次。
 
-欢迎提交 Issue 或 Pull Request 来共同完善这个项目！
+### 4. 便携版与源码版可以共存吗？
 
----
+两者的配置目录相互独立，但默认控制台端口均为 `5175`。重复启动时会替换同一用户的旧实例；若端口被其他软件占用，不会强制结束外部进程。
 
-## 📄 开源协议 (MIT License)
+## 参与贡献
 
-本项目基于 [MIT License](file:///d:/99_lamma/lammaManage/LICENSE) 协议开源。
+欢迎通过 Issue 或 Pull Request 参与改进：
 
-```
-MIT License
+- Bug 反馈请附带运行方式（便携版/源码版）、系统环境、复现步骤与关键日志
+- 功能建议请说明使用场景与预期行为
 
-Copyright (c) 2026 hshu1
+## License
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-```
+本项目基于 [MIT License](LICENSE) 开源。

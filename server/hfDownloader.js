@@ -1,3 +1,5 @@
+import { configDir, portableRoot } from './paths.js';
+import { formatBytes } from './modelManager.js';
 import { spawn, execFile } from 'child_process';
 import path from 'path';
 import fs from 'fs';
@@ -117,7 +119,12 @@ function resolveDownloadPath(localDir, filename) {
 }
 
 function validateEndpoint(endpoint, token) {
-  const url = new URL(endpoint);
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new Error('无效的下载镜像地址');
+  }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('无效的下载镜像地址');
   }
@@ -127,12 +134,22 @@ function validateEndpoint(endpoint, token) {
   return url.href.replace(/\/+$/, '');
 }
 
+function downloadOptions(target, supplied, tokenFor, job) {
+  if (supplied !== undefined && typeof supplied !== 'string') throw new Error('HF Token 格式错误');
+  const normalizedTarget = validateEndpoint(target);
+  const sameOrigin = job && new URL(normalizedTarget).origin === new URL(job.endpoint).origin;
+  // Empty string means anonymous. Only inherit a task credential on the same origin.
+  const explicit = supplied ?? (sameOrigin && job.hasOwnToken ? job.token : undefined);
+  const token = explicit ?? tokenFor?.(normalizedTarget) ?? '';
+  return { endpoint: validateEndpoint(normalizedTarget, token), token, hasOwnToken: explicit !== undefined };
+}
+
 function serializeJob(job) {
-  const { token, targetPath, ...publicJob } = job;
+  const { token, hasOwnToken, targetPath, ...publicJob } = job;
   return { ...publicJob, logs: [...job.logs] };
 }
 
-class HfDownloader extends EventEmitter {
+export class HfDownloader extends EventEmitter {
   constructor() {
     super();
     this.jobs = new Map();
@@ -145,7 +162,73 @@ class HfDownloader extends EventEmitter {
     return [...this.jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(serializeJob);
   }
 
-  async startDownload({ repoId, filename, localDir, endpoint = 'https://hf-mirror.com', token = '' }) {
+  // Restore only after acquiring the listening port, when the old owner has stopped.
+  restoreQueue(directory = configDir) {
+    this.queueFile = path.join(directory, 'download-queue.json');
+    let rows;
+    try {
+      rows = JSON.parse(fs.readFileSync(this.queueFile, 'utf8'));
+      if (!Array.isArray(rows)) throw new Error('任务记录格式无效');
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.warn('读取下载队列失败', err.message);
+      return;
+    }
+    const pathKey = file => process.platform === 'win32' ? file.toLowerCase() : file;
+    const seenTargets = new Set([...this.jobs.values()].map(job => pathKey(job.targetPath)));
+    let dirty = false;
+    for (const row of rows) {
+      try {
+        const { id, repoId, filename, localDir: rawLocalDir, createdAt, totalFormatted, totalBytes } = row;
+        if (!/^dl_\d+_\w+$/.test(id) || typeof createdAt !== 'string' ||
+            !/^[\w.-]+\/[\w.-]+$/.test(repoId) || repoId.split('/').some(v => v === '.' || v === '..') ||
+            typeof rawLocalDir !== 'string' || !path.isAbsolute(rawLocalDir)) {
+          dirty = true;
+          continue;
+        }
+        let localDir = path.resolve(rawLocalDir);
+        if (fs.existsSync(localDir)) localDir = fs.realpathSync.native(localDir);
+        const endpoint = validateEndpoint(row.endpoint);
+        const targetPath = resolveDownloadPath(localDir, filename);
+        const targetKey = pathKey(targetPath);
+        const bytes = fs.statSync(targetPath + '.downloading', { throwIfNoEntry: false })?.size || 0;
+        if ((!bytes && fs.existsSync(targetPath)) || seenTargets.has(targetKey)) {
+          dirty = true;
+          continue;
+        }
+        seenTargets.add(targetKey);
+        const validTotalBytes = typeof totalBytes === 'number' && Number.isFinite(totalBytes) && totalBytes > 0
+          ? totalBytes : undefined;
+        this.jobs.set(id, {
+          id, repoId, filename, localDir, targetPath, endpoint, createdAt,
+          hasOwnToken: row.anonymous === true, token: '',
+          status: 'paused', restored: true, logs: [], error: null, filePath: null,
+          downloadedFormatted: formatBytes(bytes), totalFormatted: totalFormatted || '待确认',
+          totalBytes: validTotalBytes,
+          percent: validTotalBytes ? Math.min(100, Math.round(bytes / validTotalBytes * 10000) / 100) : 0,
+          speed: '已暂停', etaSeconds: 0
+        });
+      } catch (err) {
+        dirty = true;
+        console.warn('无法恢复下载任务', err.message);
+      }
+    }
+    if (dirty) this.saveQueue();
+  }
+
+  saveQueue() {
+    if (!this.queueFile) return;
+    const rows = [...this.jobs.values()]
+      .filter(job => ['downloading', 'paused', 'failed'].includes(job.status))
+      .map(({ id, repoId, filename, localDir, endpoint, createdAt, totalFormatted, totalBytes, hasOwnToken, token }) =>
+        ({ id, repoId, filename, localDir, endpoint, createdAt, totalFormatted, totalBytes,
+          anonymous: hasOwnToken && token === '' }));
+    try {
+      fs.writeFileSync(this.queueFile + '.tmp', JSON.stringify(rows), { mode: 0o600 });
+      fs.renameSync(this.queueFile + '.tmp', this.queueFile);
+    } catch (err) { console.error('保存下载队列失败', err.message); }
+  }
+
+  async startDownload({ repoId, filename, localDir, endpoint = 'https://hf-mirror.com', token, tokenFor }) {
     if (this.shuttingDown) throw new Error('下载服务正在停止');
     if (typeof repoId !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repoId) ||
         repoId.split('/').some(part => part === '.' || part === '..') || !localDir) {
@@ -156,14 +239,13 @@ class HfDownloader extends EventEmitter {
     localDir = path.resolve(localDir);
     if (fs.existsSync(localDir)) localDir = fs.realpathSync.native(localDir);
     const targetPath = resolveDownloadPath(localDir, filename);
-    endpoint = validateEndpoint(endpoint, token);
     const pathKey = file => process.platform === 'win32' ? file.toLowerCase() : file;
     const existing = [...this.jobs.values()].find(job => pathKey(job.targetPath) === pathKey(targetPath));
     if (existing) {
       if (existing.repoId !== repoId || existing.status === 'downloading') {
         throw new Error('目标路径已有下载任务');
       }
-      return (await this.resumeDownload(existing.id, endpoint, token, true)).job;
+      return (await this.resumeDownload(existing.id, endpoint, token, { restartCompleted: true, tokenFor })).job;
     }
 
     const job = {
@@ -172,8 +254,7 @@ class HfDownloader extends EventEmitter {
       filename,
       localDir,
       targetPath,
-      endpoint,
-      token,
+      ...downloadOptions(endpoint, token, tokenFor),
       status: 'downloading',
       percent: 0,
       downloadedFormatted: '0 B',
@@ -198,6 +279,7 @@ class HfDownloader extends EventEmitter {
   }
 
   publish(event, job) {
+    if (event !== 'download_progress') this.saveQueue();
     this.emit(event, serializeJob(job));
   }
 
@@ -216,7 +298,8 @@ class HfDownloader extends EventEmitter {
       '--local_dir=' + job.localDir,
       '--endpoint=' + endpoint
     ];
-    const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+    const pythonBin = portableRoot ? path.join(portableRoot, 'runtime', 'python', 'python.exe')
+      : process.platform === 'win32' ? 'python' : 'python3';
     const child = spawn(pythonBin, args, {
       windowsHide: true,
       env: { ...process.env, LLAMA_DOWNLOAD_TOKEN: token || '', PYTHONIOENCODING: 'utf-8' }
@@ -279,6 +362,7 @@ class HfDownloader extends EventEmitter {
       job.etaSeconds = msg.eta_seconds;
       this.publish('download_progress', job);
     } else if (msg.type === 'start') {
+      job.totalBytes = msg.total_bytes;
       job.totalFormatted = msg.total_formatted;
       job.percent = msg.total_bytes ? Math.round(msg.downloaded / msg.total_bytes * 10000) / 100 : 0;
       job.downloadedFormatted = msg.downloaded_formatted;
@@ -366,7 +450,7 @@ class HfDownloader extends EventEmitter {
     return this.setStoppedStatus(jobId, 'cancelled', '任务已取消');
   }
 
-  resumeDownload(jobId, overrideEndpoint, overrideToken, restartCompleted = false) {
+  resumeDownload(jobId, overrideEndpoint, overrideToken, { restartCompleted = false, tokenFor } = {}) {
     return this.runJobOperation(jobId, async () => {
       if (this.shuttingDown) throw new Error('下载服务正在停止');
       const job = this.jobs.get(jobId);
@@ -375,15 +459,13 @@ class HfDownloader extends EventEmitter {
         return { success: true, message: '任务无需续传', job: serializeJob(job) };
       }
 
-      const sameOrigin = !overrideEndpoint || new URL(overrideEndpoint).origin === new URL(job.endpoint).origin;
-      const token = overrideToken ?? (sameOrigin ? job.token : '');
-      const endpoint = validateEndpoint(overrideEndpoint || job.endpoint, token);
+      const options = downloadOptions(overrideEndpoint ?? job.endpoint, overrideToken, tokenFor, job);
       await this.stopWorker(jobId);
       if (this.shuttingDown) throw new Error('下载服务正在停止');
       resolveDownloadPath(job.localDir, job.filename);
-      this.spawnWorker(job, endpoint, token);
-      job.endpoint = endpoint;
-      job.token = token;
+      this.spawnWorker(job, options.endpoint, options.token);
+      Object.assign(job, options);
+      job.restored = false;
       job.status = 'downloading';
       job.error = null;
       job.filePath = null;
@@ -413,6 +495,7 @@ class HfDownloader extends EventEmitter {
       }
 
       this.jobs.delete(jobId);
+      this.saveQueue();
       this.emit('download_updated', { id: jobId, status: 'deleted' });
       return { success: true, message: '任务已从队列删除' };
     });
@@ -424,10 +507,21 @@ class HfDownloader extends EventEmitter {
     return { success: true, pausedCount: jobs.length };
   }
 
-  async resumeAll() {
+  async resumeAll(tokenFor) {
     const jobs = [...this.jobs.values()].filter(job => resumableStatuses.has(job.status));
-    await Promise.all(jobs.map(job => this.resumeDownload(job.id)));
-    return { success: true, resumedCount: jobs.length };
+    const results = await Promise.allSettled(
+      jobs.map(job => this.resumeDownload(job.id, undefined, undefined, { tokenFor }))
+    );
+    const resumedCount = results.filter(result => result.status === 'fulfilled').length;
+    const errors = results
+      .filter(result => result.status === 'rejected')
+      .map(result => result.reason?.message || String(result.reason));
+    if (errors.length && !resumedCount) throw new Error(errors[0]);
+    return {
+      success: true,
+      resumedCount,
+      ...(errors.length ? { failedCount: errors.length, errors } : {})
+    };
   }
 
   clearCompleted() {
@@ -439,12 +533,14 @@ class HfDownloader extends EventEmitter {
         ids.push(id);
       }
     }
+    this.saveQueue();
     this.emit('download_updated', { type: 'clear_completed', ids });
     return { success: true, clearedCount: ids.length };
   }
 
   async shutdown() {
     this.shuttingDown = true;
+    if (this.jobs.size) this.saveQueue();
     const results = await Promise.allSettled([...this.processes.keys()].map(id => this.stopWorker(id)));
     const rejected = results.find(result => result.status === 'rejected');
     if (rejected) throw rejected.reason;

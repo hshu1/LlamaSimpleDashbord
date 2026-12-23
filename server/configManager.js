@@ -1,3 +1,4 @@
+import { portableRoot } from './paths.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -16,6 +17,12 @@ const __dirname = path.dirname(__filename);
 
 const DEFAULT_CONFIG_DIR = path.join(__dirname, 'defaultConfig');
 const DEFAULT_CONFIG_PATH = path.join(DEFAULT_CONFIG_DIR, 'config.default.json');
+const UNSUPPORTED_PRESET_MIRRORS = new Set([
+  'https://huggingface.modelscope.cn',
+  'https://mirrors.tuna.tsinghua.edu.cn/huggingface',
+  'https://ai.gitcode.com/models'
+]);
+const normalizeMirrorUrl = url => typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
 
 /**
  * 递归检索指定目录下的指定文件 (默认深度 3)
@@ -49,6 +56,10 @@ export function searchForLlamaServer() {
   const projectRoot = path.resolve(__dirname, '..');
   const workspaceRoot = path.resolve(projectRoot, '..');
 
+  if (portableRoot) {
+    const engine = path.join(portableRoot, 'llamacpp_cuda');
+    return findFileInDir(engine, targetBin) || path.join(engine, targetBin);
+  }
   const candidateBases = [
     path.join(workspaceRoot, 'lamma'),
     path.join(workspaceRoot, 'llama'),
@@ -73,6 +84,9 @@ export function searchForLlamaServer() {
  * 自动定位或推导默认的 models 存储目录
  */
 export function searchForModelsDir() {
+  if (portableRoot) {
+    return path.join(portableRoot, 'models');
+  }
   const projectRoot = path.resolve(__dirname, '..');
   const workspaceRoot = path.resolve(projectRoot, '..');
 
@@ -138,9 +152,6 @@ export function getInitialConfig() {
     hfMirror: rawConfig.hfMirror || "https://hf-mirror.com",
     customMirrors: Array.isArray(rawConfig.customMirrors) ? rawConfig.customMirrors : [
       'https://hf-mirror.com',
-      'https://huggingface.modelscope.cn',
-      'https://mirrors.tuna.tsinghua.edu.cn/huggingface',
-      'https://ai.gitcode.com/models',
       'https://huggingface.co'
     ],
     hfToken: rawConfig.hfToken || "",
@@ -264,6 +275,13 @@ export function getEffectiveConfig(modelFilename = null) {
       result[key] = userSettings[key];
       overriddenKeys.push(key);
     }
+  }
+
+  if (UNSUPPORTED_PRESET_MIRRORS.has(normalizeMirrorUrl(result.hfMirror))) {
+    result.hfMirror = 'https://hf-mirror.com';
+  }
+  if (Array.isArray(result.customMirrors)) {
+    result.customMirrors = result.customMirrors.filter(url => !UNSUPPORTED_PRESET_MIRRORS.has(normalizeMirrorUrl(url)));
   }
 
   result.hfToken = userSettings.hfCredential?.token || '';

@@ -1,3 +1,4 @@
+import { portableRoot } from './paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,12 +7,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { inspectHardware, inspectBackend } from './hardware.js';
-import { selectCudaVersion, extractWinCudaAssets } from '../setup_env.mjs';
+import { selectCudaVersion, extractWinCudaAssets } from './cudaAssets.js';
 import { findFileInDir } from './configManager.js';
 
 const run = promisify(execFile);
 const repo = 'ggml-org/llama.cpp';
-const runtimeDir = fileURLToPath(new URL('../bin/llama-runtime/', import.meta.url));
+const runtimeDir = portableRoot ? path.join(portableRoot, 'llamacpp_cuda') : fileURLToPath(new URL('../bin/llama-runtime/', import.meta.url));
 const exeName = 'llama-server.exe';
 
 export function selectWindowsBuild(releases, arch, driver) {

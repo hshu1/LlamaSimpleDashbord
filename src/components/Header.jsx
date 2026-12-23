@@ -20,6 +20,7 @@ export default function Header({
   theme = 'system',
   onThemeChange,
   onDownloadClick,
+  pausedDownloads = 0,
   onSettingsClick,
   serverStatus,
   addToast 
@@ -122,7 +123,7 @@ export default function Header({
               title="模型下载与管理中心"
             >
               <DownloadCloud size={14} />
-              添加模型
+              添加模型{pausedDownloads > 0 && <span className="badge badge-amber">待续传 {pausedDownloads}</span>}
             </button>
             
             <button

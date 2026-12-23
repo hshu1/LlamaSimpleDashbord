@@ -50,30 +50,6 @@ const FIXED_MIRRORS = [
     desc: '社区驱动的首选镜像，支持全API，高速，断点续传，兼容性最好。'
   },
   {
-    url: 'https://huggingface.modelscope.cn',
-    name: 'ModelScope (阿里)',
-    stars: '★★★★☆',
-    badge: '阿里CDN',
-    label: '阿里大厂维护 · 国内CDN加速',
-    desc: '阿里大厂维护，国内CDN加速，速度更稳。包含Qwen/Llama/DeepSeek等主流模型。'
-  },
-  {
-    url: 'https://mirrors.tuna.tsinghua.edu.cn/huggingface',
-    name: '清华大学镜像',
-    stars: '★★★☆☆',
-    badge: '学术镜像',
-    label: '清华开源学术镜像 · 稳定可靠',
-    desc: '学术镜像，适合小文件与常规下载。部分大模型可能存在同步延迟。'
-  },
-  {
-    url: 'https://ai.gitcode.com/models',
-    name: 'GitCode AI',
-    stars: '★★★☆☆',
-    badge: 'GitCode',
-    label: 'GitCode 镜像 · 开源协作',
-    desc: '基于 GitCode 的镜像，支持 git 操作，适合开源项目协作。'
-  },
-  {
     url: 'https://huggingface.co',
     name: 'Hugging Face 官方原站',
     stars: '',
@@ -189,10 +165,33 @@ export default function DownloadModal({
     if (brokenModelsCount === 0) setLocalFilter(filter => filter === 'BROKEN' ? 'ALL' : filter);
   }, [brokenModelsCount]);
 
-  const resumeWithCurrentSettings = jobId => onResumeDownload?.(jobId, {
-    endpoint: selectedMirror.trim() || 'https://hf-mirror.com',
-    token: clearToken ? '' : hfToken.trim() || undefined
-  });
+  const hasRestored = downloadJobs.some(job => job.restored && job.status === 'paused');
+  useEffect(() => {
+    if (isOpen && hasRestored) {
+      setActiveTab('jobs');
+      setJobsFilter('ALL');
+    }
+  }, [isOpen, hasRestored]);
+
+  const normalizeMirror = url => (url || '').trim().replace(/\/+$/, '');
+
+  const resumeWithCurrentSettings = jobId => {
+    const job = downloadJobs.find(item => item.id === jobId);
+    const currentMirror = normalizeMirror(selectedMirror) || 'https://hf-mirror.com';
+    const defaultMirror = normalizeMirror(savedMirror) || 'https://hf-mirror.com';
+    const jobEndpoint = normalizeMirror(job?.endpoint);
+    const mirrorChanged = currentMirror !== defaultMirror;
+    if (job?.restored && jobEndpoint && jobEndpoint !== currentMirror && !mirrorChanged) {
+      return onResumeDownload?.(jobId, {
+        endpoint: job.endpoint,
+        ...(clearToken ? { token: '' } : {})
+      });
+    }
+    return onResumeDownload?.(jobId, {
+      endpoint: currentMirror,
+      token: clearToken ? '' : hfToken.trim() || undefined
+    });
+  };
 
   // 保存 HF 默认下载配置到 SQLite
   const handleSaveHfConfig = async () => {
@@ -1984,7 +1983,7 @@ export default function DownloadModal({
 
                               {isPaused && (
                                 <span style={{ color: 'var(--c-amber)' }}>
-                                  ⏸️ 任务已暂停 (断点已保留)
+                                  {job.restored ? '服务已重启，点击「继续下载」从原下载源恢复' : '已暂停，可继续下载'}
                                 </span>
                               )}
 

@@ -1,3 +1,4 @@
+import { configDir } from './paths.js';
 import express from 'express';
 import { closePicker, requestPicker } from './windowsPicker.js';
 import { ensureEnvironment, environmentCandidates } from './environment.js';
@@ -107,8 +108,8 @@ function normalizeRequestedContext(params) {
 }
 
 // 确保配置与默认配置目录存在
-if (!fs.existsSync(path.join(__dirname, 'config'))) {
-  fs.mkdirSync(path.join(__dirname, 'config'), { recursive: true });
+if (!fs.existsSync(configDir)) {
+  fs.mkdirSync(configDir, { recursive: true });
 }
 if (!fs.existsSync(path.join(__dirname, 'defaultConfig'))) {
   fs.mkdirSync(path.join(__dirname, 'defaultConfig'), { recursive: true });
@@ -176,12 +177,8 @@ function publicConfig({ hfToken, hfTokenOrigin, ...config }) {
   return { ...config, executablePath: trustedExecutable || config.executablePath, hasHfToken: Boolean(hfToken), hfTokenOrigin: hfTokenOrigin || null };
 }
 
-function downloadToken(config, endpoint, suppliedToken) {
-  if (suppliedToken !== undefined) {
-    if (typeof suppliedToken !== 'string') throw new Error('HF Token 格式错误');
-    return suppliedToken;
-  }
-  return new URL(endpoint).origin === config.hfTokenOrigin ? config.hfToken : '';
+function savedTokenFor(config) {
+  return endpoint => new URL(endpoint).origin === config.hfTokenOrigin ? config.hfToken : '';
 }
 
 // 获取系统配置 (包含 SQLite 个人参数与覆盖状态)
@@ -863,7 +860,8 @@ app.post('/api/download/start', async (req, res) => {
       filename,
       localDir,
       endpoint,
-      token: downloadToken(config, endpoint, suppliedToken)
+      token: suppliedToken,
+      tokenFor: savedTokenFor(config)
     });
 
     res.json({ success: true, job });
@@ -898,12 +896,7 @@ app.post('/api/download/resume', async (req, res) => {
   try {
     const { config } = getEffectiveConfig();
     const { jobId, endpoint, token } = req.body || {};
-    const targetEndpoint = endpoint || config.hfMirror || 'https://hf-mirror.com';
-    // 仅当调用方显式传 token，或配置中保存了匹配同源的 token 时才覆盖；否则传 undefined 保留原任务的同源临时 token
-    const resolvedToken = token !== undefined
-      ? downloadToken(config, targetEndpoint, token)
-      : (downloadToken(config, targetEndpoint, undefined) || undefined);
-    const result = await hfDownloader.resumeDownload(jobId, endpoint || undefined, resolvedToken);
+    const result = await hfDownloader.resumeDownload(jobId, endpoint || undefined, token, { tokenFor: savedTokenFor(config) });
     res.json(result);
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
@@ -934,7 +927,8 @@ app.post('/api/download/pause-all', async (req, res) => {
 // 全部恢复
 app.post('/api/download/resume-all', async (req, res) => {
   try {
-    const result = await hfDownloader.resumeAll();
+    const { config } = getEffectiveConfig();
+    const result = await hfDownloader.resumeAll(savedTokenFor(config));
     res.json(result);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
@@ -1136,14 +1130,31 @@ if (isDev) {
   });
 }
 
-const registrationDir = path.join(__dirname, 'config');
+// Source and portable installations share only the Windows handoff marker.
+let registrationDir = configDir;
+if (process.platform === 'win32' && process.env.LOCALAPPDATA && Number(PORT) === 5175) {
+  const shared = path.join(process.env.LOCALAPPDATA, 'LlamaSimpleDashboard');
+  try {
+    fs.mkdirSync(shared, { recursive: true });
+    registrationDir = shared;
+  } catch (err) {
+    console.warn('无法创建跨版本启动目录，使用当前配置目录', err.message);
+  }
+}
 let closeRegistration;
 export const server = app.listen(PORT, dashboardHost);
 server.once('listening', () => {
   if (process.platform === 'win32') {
     closeRegistration = registerLauncher(registrationDir, dashboardHost, server.address().port, shutdown);
   }
-  if (!isDev) console.log(`控制台已启动 http://127.0.0.1:${server.address().port}`);
+  hfDownloader.restoreQueue();
+  if (process.env.LLAMA_DESKTOP === '1') {
+    // Desktop owns this child. Closing its stdin also handles a launcher crash.
+    process.stdin.once('end', shutdown);
+    process.stdin.resume();
+    console.log('DASHBOARD_READY');
+  }
+  if (!isDev && !process.env.LLAMA_SOURCE_CONSOLE) console.log(`控制台已启动 http://127.0.0.1:${server.address().port}`);
   if (process.platform === 'win32' && process.env.LLAMA_OPEN_BROWSER === '1') {
     const browser = spawn('explorer.exe', [`http://127.0.0.1:${server.address().port}`], { stdio: 'ignore' });
     browser.once('error', err => console.error('打开浏览器失败:', err.message));
@@ -1156,6 +1167,7 @@ export async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   closeRegistration?.();
+  if (process.env.LLAMA_DESKTOP === '1') process.stdin.destroy();
   shutdownSignal.abort();
   closePicker();
   server.close();
@@ -1175,9 +1187,10 @@ process.on('SIGTERM', shutdown);
 let handoffAttempted = false;
 server.on('error', async (err) => {
   if (err.code === 'EADDRINUSE') {
-    if (!handoffAttempted && process.platform === 'win32' && process.env.LLAMA_RESTART_INSTANCE === '1') {
+    if (!handoffAttempted && process.platform === 'win32' && !isDev && process.env.LLAMA_RESTART_INSTANCE !== '0') {
       handoffAttempted = true;
-      if (await stopRegisteredInstance(registrationDir, dashboardHost, PORT)) {
+      if (await stopRegisteredInstance(registrationDir, dashboardHost, PORT) ||
+          (registrationDir !== configDir && await stopRegisteredInstance(configDir, dashboardHost, PORT))) {
         if (!shuttingDown) server.listen(PORT, dashboardHost);
         return;
       }
