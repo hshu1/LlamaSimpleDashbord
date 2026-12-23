@@ -95,10 +95,7 @@ npm run dev
 
 #### 3. 生产模式 (前端构建并由 Express 单端口托管)
 ```bash
-# 构建前端产物
-npm run build
-
-# 启动全栈生产服务
+# 自动构建前端并启动服务。Windows 下双击 start.bat 也会自动构建源码。
 npm start
 # 浏览器访问: http://127.0.0.1:5175
 ```

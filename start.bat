@@ -6,6 +6,17 @@ cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 goto NO_NODE
 
+if not exist "src\" goto START_SERVER
+echo Building dashboard frontend...
+call npm.cmd run build
+if errorlevel 1 (
+  echo [ERROR] Frontend build failed. Check the output above and run npm install if needed.
+  pause
+  exit /b 1
+)
+
+:START_SERVER
+
 set "LLAMA_RESTART_INSTANCE=1"
 set "LLAMA_OPEN_BROWSER=1"
 set "PORT=5175"
