@@ -34,6 +34,8 @@
 
 **本轮验证**　生产构建与差异格式检查通过。Python 四项回归测试覆盖同版本、换版、错误的部分响应及弱或缺失 ETag，均逐字节检查成品。隔离实例验证了未登录 API/SSE 拒绝访问、外来来源被拒绝、镜像凭据隔离、错误收藏模板回滚、无效批量加载不改库、模型类型推断、重复就绪通知只消费一次，以及 Windows 已登记实例正常交接。真实 GPU 冷启动和跨设备浏览器对话仍待实机验收。
 
+**后续演进（2026-12-23）**：原 Python 下载器 `server/download_worker.py` 及单测 `tests/download_resume_test.py` 已由纯 Node.js 实现 [server/downloadWorker.mjs](../server/downloadWorker.mjs) 与 [server/downloadWorker.test.mjs](../server/downloadWorker.test.mjs) 替代，完整保留了上述强 ETag/`If-Range` 断点校验与跨源重定向剥离 `Authorization` 逻辑。
+
 ## 原审查记录
 
 ## P1 · 发布前处理
@@ -52,7 +54,7 @@
 
 **修复与验收**　读取配置只返回凭据是否已设置。区分保留、替换和清除凭据，将凭据绑定到用户授权的镜像来源。使用测试凭据验证配置响应不含明文，并检查更换来源后的首次下载和续传均不会携带旧凭据。
 
-**源码依据**　[配置响应](../server/index.js#L146) · [下载默认参数](../server/index.js#L722) · [续传默认参数](../server/index.js#L765) · [认证请求头](../server/download_worker.py#L103)
+**源码依据**　[配置响应](../server/index.js#L146) · [下载默认参数](../server/index.js#L722) · [续传默认参数](../server/index.js#L765) · [认证请求头（现已迁移至 Node 下载器）](../server/downloadWorker.mjs#L106-L115)
 
 ### P1-3 不同版本的文件可能被拼接并标记为下载完成
 
@@ -60,7 +62,7 @@
 
 **修复与验收**　为断点记录仓库、文件和版本标识。固定下载 revision，或结合强 ETag 与 `If-Range` 判断是否可以续传。版本身份无法确认时从头下载。验收应同时覆盖同版本续传和远端换版，逐字节校验最终文件。
 
-**源码与验证**　[请求构造](../server/download_worker.py#L100) · [范围校验](../server/download_worker.py#L128) · [追加写入](../server/download_worker.py#L149)。已用模拟 HTTP 响应复现。
+**源码与验证**　[断点请求与范围校验（现已迁移至 Node 下载器）](../server/downloadWorker.mjs#L186-L246) · [单元测试](../server/downloadWorker.test.mjs)。已用模拟 HTTP 响应复现。
 
 ### P1-4 Windows 启动脚本会强制结束占用指定端口的其他程序
 

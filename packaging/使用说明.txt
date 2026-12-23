@@ -1,6 +1,7 @@
 ﻿解压整个文件夹到可写目录，双击 LlamaSimpleDashboard.exe。
+启动器会自动检测本机已安装的 Node.js 24 (x64)；如果未安装，会自动从国内镜像（失败回退官方源）下载便携版 node.exe 到 runtime 目录，无需手动配置 Python 或 Node 环境。
 首次进入设置，点击“环境检测”，可按提示下载安装引擎，也可以选择本地已有的 llama-server.exe（需匹配显卡驱动）。
-选择已有模型目录或将 GGUF 放在 models 下，保存设置后启动模型。本发布包不包含推理引擎和模型。
+选择已有模型目录或将 GGUF 放在 models 下，保存设置后启动模型。本发布包不包含 Node 运行时、推理引擎和模型。
 再次双击会停止旧服务和下载并重新启动。启动器窗口会保持打开，可直接启停、重启服务或查看日志；关闭窗口将最小化到托盘，右键托盘图标可退出程序。关闭浏览器不会停止推理。
 打开“添加模型 → 实时下载任务 → 已暂停”，点击“继续下载”。
-升级前请从托盘退出并备份 config，替换 app、runtime 和 EXE，保留 config、models、llamacpp_cuda。
+升级前请从托盘退出并备份 config，替换 app 和 EXE，保留 config、models、llamacpp_cuda 和 runtime。

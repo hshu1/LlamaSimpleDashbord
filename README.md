@@ -105,9 +105,9 @@ Llama.cpp 调度控制台适合以下场景：
 
 ### Windows 便携版（推荐）
 
-便携包已内置 Node.js 与 Python 运行时，启动器依赖 Windows .NET Framework 4.x，不包含推理引擎与模型。
+便携包为超轻量包（约 1 MB），**不内置** Node.js、Python、推理引擎与模型。启动器依赖 Windows .NET Framework 4.x，启动时会自动检测本机 Node.js 24 (x64)，若缺失则自动从国内镜像（失败回退官方源）下载并校验解压至 `runtime/node.exe`；模型下载由纯 Node.js 实现，无需 Python。
 
-1. 将便携版 ZIP 解压到任意可写目录，双击 `LlamaSimpleDashboard.exe`。
+1. 将便携版 ZIP 解压到任意可写目录，双击 `LlamaSimpleDashboard.exe`（若本机未安装 Node.js 24，首次启动会自动下载运行时）。
 2. 首次启动会自动打开浏览器设置页，点击「环境检测」按提示下载安装 `llama.cpp`，或手动选择已有的 `llama-server.exe`。
 3. 将 GGUF 模型放入 `models` 目录，或在设置中选择已有模型目录并保存。
 4. 回到主页选择模型与预设方案，点击启动服务即可使用。
@@ -116,7 +116,7 @@ Llama.cpp 调度控制台适合以下场景：
 
 - 再次双击 `LlamaSimpleDashboard.exe` 会停止旧实例（含推理服务与下载任务）并重新启动。
 - 关闭浏览器不会停止推理；关闭启动器窗口会最小化到系统托盘，右键托盘图标可重启、查看日志或退出。
-- 升级前请先从托盘退出并备份 `config`，仅替换 EXE、`app` 和 `runtime`，保留 `config`、`models`、`logs` 与 `llamacpp_cuda`。
+- 升级前请先从托盘退出并备份 `config`，仅替换 `LlamaSimpleDashboard.exe` 与 `app`，保留 `config`、`models`、`logs`、`llamacpp_cuda` 与 `runtime`。
 
 ### 准备推理引擎与模型
 
@@ -131,7 +131,6 @@ Llama.cpp 调度控制台适合以下场景：
 
 - Windows 10 / 11（64 位）
 - Node.js 24 x64（需支持内置 `node:sqlite`）
-- Python >= 3.8（用于下载模块，需安装 `pip install huggingface_hub`）
 
 克隆并安装依赖：
 
@@ -162,15 +161,14 @@ npm run build
 
 ### 构建便携包
 
-构建环境需要 Windows x64、.NET Framework 4.x (`csc.exe`)、Node.js 24 x64 及完整安装的 CPython x64。在仓库根目录执行：
+构建环境需要 Windows x64、.NET Framework 4.x (`csc.exe`)、Node.js 24 x64 及 Python 3（仅用标准库运行打包脚本）。在仓库根目录执行：
 
 ```bat
 npm ci
-python -m pip install huggingface_hub packaging
 scripts\release.bat
 ```
 
-打包脚本会构建前端、编译启动器、收集运行时并执行自动化冒烟校验，通过后输出便携版 ZIP 至 `release/` 目录。
+打包脚本会构建前端、编译启动器并执行自动化冒烟校验，通过后输出轻量便携版 ZIP 至 `release/` 目录（不含 Node/Python 运行时，用户首次启动时自动检测或按需下载 Node.js）。
 
 ## 常用操作
 

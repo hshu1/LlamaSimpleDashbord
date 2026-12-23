@@ -1,4 +1,4 @@
-import { configDir, portableRoot } from './paths.js';
+import { configDir } from './paths.js';
 import { formatBytes } from './modelManager.js';
 import { spawn, execFile } from 'child_process';
 import path from 'path';
@@ -292,17 +292,15 @@ export class HfDownloader extends EventEmitter {
 
   spawnWorker(job, endpoint = job.endpoint, token = job.token) {
     const args = [
-      path.join(__dirname, 'download_worker.py'),
+      path.join(__dirname, 'downloadWorker.mjs'),
       '--repo_id=' + job.repoId,
       '--filename=' + job.filename,
       '--local_dir=' + job.localDir,
       '--endpoint=' + endpoint
     ];
-    const pythonBin = portableRoot ? path.join(portableRoot, 'runtime', 'python', 'python.exe')
-      : process.platform === 'win32' ? 'python' : 'python3';
-    const child = spawn(pythonBin, args, {
+    const child = spawn(process.execPath, args, {
       windowsHide: true,
-      env: { ...process.env, LLAMA_DOWNLOAD_TOKEN: token || '', PYTHONIOENCODING: 'utf-8' }
+      env: { ...process.env, LLAMA_DOWNLOAD_TOKEN: token || '' }
     });
     const worker = { child, stopping: false };
     this.processes.set(job.id, worker);
@@ -333,7 +331,7 @@ export class HfDownloader extends EventEmitter {
     });
     child.on('error', err => {
       if (isCurrent() && !worker.stopping) {
-        this.handleWorkerMessage(job, { type: 'error', message: '无法启动 Python 下载器: ' + err.message });
+        this.handleWorkerMessage(job, { type: 'error', message: '无法启动下载器: ' + err.message });
       }
     });
 

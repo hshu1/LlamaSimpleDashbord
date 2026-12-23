@@ -7,11 +7,11 @@ import { createInterface } from 'node:readline';
 
 const [root, edition = 'Lite'] = process.argv.slice(2);
 const file = name => path.join(root, name);
-for (const dir of ['config', 'logs', 'models', 'app/server/config']) assert(!existsSync(file(dir)));
+for (const dir of ['config', 'logs', 'models', 'runtime', 'app/server/config']) assert(!existsSync(file(dir)));
+assert(existsSync(file('LlamaSimpleDashboard.exe')));
 mkdirSync(file('models'));
-execFileSync(file('runtime/python/python.exe'), [file('app/server/download_worker.py'), '--help']);
-execFileSync(file('runtime/python/python.exe'), ['-c', 'from huggingface_hub import hf_hub_download']);
-const start = port => spawn(file('runtime/node.exe'), ['server/index.js'], {
+execFileSync(process.execPath, [file('app/server/downloadWorker.mjs'), '--help']);
+const start = port => spawn(process.execPath, ['server/index.js'], {
   cwd: file('app'), stdio: ['pipe', 'pipe', 'inherit'],
   env: { ...process.env, NODE_ENV: 'production', PORT: port, LLAMA_DESKTOP: '1', LLAMA_RESTART_INSTANCE: '1',
     LLAMA_OPEN_BROWSER: '0', LLAMA_SERVER_EXECUTABLE: '', NODE_PATH: '' }
