@@ -1,0 +1,28 @@
+name: 故障报告
+description: 提供复现步骤和运行环境，请先删除敏感信息。
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交号、便携版或源码版
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Windows 版本、GPU、驱动、llama.cpp 构建号
+      placeholder: 如涉及模型，请补充量化格式、上下文和运行模式。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤、期望结果与实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志
+      description: 请勿提供令牌、个人路径、数据库或完整配置。
+      render: text

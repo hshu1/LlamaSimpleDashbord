@@ -5,7 +5,22 @@
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D4.svg)](https://github.com/hshu1/LlamaSimpleDashbord)
 [![Node.js](https://img.shields.io/badge/Node.js-24-339933.svg)](https://nodejs.org/)
-[![React](https://img.shields.io/badge/React-18-61DAFB.svg)](https://react.dev/)
+[![Windows CI](https://github.com/hshu1/LlamaSimpleDashbord/actions/workflows/windows.yml/badge.svg?branch=muti)](https://github.com/hshu1/LlamaSimpleDashbord/actions/workflows/windows.yml)
+[![Release](https://img.shields.io/github/v/release/hshu1/LlamaSimpleDashbord?include_prereleases)](https://github.com/hshu1/LlamaSimpleDashbord/releases)
+
+[快速开始](#快速开始) · [测试手册](TESTING.md) · [兼容性矩阵](doc/verification/README.md#引擎兼容性) · [更新日志](CHANGELOG.md)
+
+## 测试验证
+
+2026-12-28 · Windows x64 · 开发版本地记录，未包含在已发布的 v1.2.0-muti 中。
+
+| 项目 | 实测结果 |
+|---|---|
+| [自动化测试](doc/verification/README.md) | `2355982` · 65 通过，0 失败 |
+| [HTTP 集成](server/httpApi.test.js) | b9994、b13739、b13740 各 10/10 |
+| [RTX 5060 Laptop 8 GB](doc/verification/gpu.md) | 31,749 输入 token，整卡采样 6,600 MiB |
+| [Router](doc/verification/gpu.md#切换与双驻留) | 12/12 次切换，双驻留退出后回到 493 MiB |
+| [界面回归](scripts/panels.test.mjs) | Chrome 对照 11 个状态，DOM 一致 |
 
 ## 底层推理引擎
 
@@ -186,58 +201,6 @@ Get-ChildItem .\config\backups\*.db
 
 恢复会用快照替换整个数据库。工具先校验备份，并为现有非空库生成 `restore-*.db`，需要撤销时可用同一命令恢复它。若现有库已损坏且无法备份，工具会停止，保留原文件。恢复旧结构后，新版下次启动会重新迁移。请勿单独替换主库或删除 WAL 文件。
 
-### HTTP API 集成测试
-
-`npm test` 会在临时目录启动真实控制台，使用独立 SQLite、下载队列和随机回环端口。默认不要求推理引擎。可在 PowerShell 中按需增加实机验收。
-
-```powershell
-$env:LLAMA_HTTP_TEST_EXE = 'D:\llama.cpp\llama-server.exe'
-# 仅检查版本和参数时，省略下一行。完整测试会复制一份模型，需要相应的磁盘空间。
-$env:LLAMA_HTTP_TEST_MODEL = 'D:\models\bge-m3-Q8_0.gguf'
-node --test server/httpApi.test.js
-```
-
-完整测试使用模型副本，经过控制台 API 设置别名、启动 Router、加载、卸载和停止。环境变量在当前 PowerShell 会话内持续生效，后续 `npm test` 也会执行实机检查。
-
-### Windows 真实进程测试
-
-选择本机可信的 llama-server 和支持 embeddings 的 GGUF。在源码根目录执行以下命令，替换两个示例路径。
-
-```powershell
-$env:LLAMA_TEST_EXE = 'D:\llama.cpp\llama-server.exe'
-$env:LLAMA_TEST_MODEL = 'D:\models\bge-m3-Q8_0.gguf'
-npm run test:llama
-```
-
-此测试使用临时回环端口、临时路由 INI 和零 GPU 卸载层，验证异常退出、同端口重启、并发停止和路由子进程清理。需要允许 PowerShell 查询 Windows 子进程。常规 `npm test` 不需要模型或推理引擎。
-
-### NVIDIA 显存验收
-
-单张 NVIDIA 显卡、可用的 `nvidia-smi` 和 CUDA 版 llama-server 需要提前准备好。选用能完整放入显存的单文件生成模型，关闭其他高显存负载。脚本会拒绝空闲显存小于等于模型文件大小加 1 GiB 的情况，该预留量不能保证所有架构都能加载。
-
-```powershell
-$env:LLAMA_TEST_EXE = 'D:\llama.cpp\llama-server.exe'
-$env:LLAMA_TEST_MODEL = 'D:\models\Qwen3.5-9B-distill-r036-Q4_K_M.gguf'
-npm run test:gpu
-```
-
-测试使用独立进程、随机回环端口、1024 上下文和 128 批量大小。仅测试进程提高日志级别以核对 GPU 层数。脚本检查真实文本生成、全层 GPU 加载、显存增量、正常停止、强制终止测试进程和 Router 两轮加载与卸载。每次释放后要求连续三次整卡占用不超过相应基线 128 MiB，其他应用也会影响结果。冷启动指启动新进程，不清空系统文件缓存或驱动缓存。
-
-### 32K 上下文和多模型切换
-
-沿用上面的两个环境变量，并增加一个独立的向量模型。生成模型需支持至少 32768 token 上下文，测试提示词按 Qwen 分词设计。向量模型的文件名应能被识别为 embedding 类型，如 BGE-M3。
-
-```powershell
-$env:LLAMA_TEST_EMBED = 'D:\models\bge-m3-Q8_0.gguf'
-npm run test:stress
-```
-
-脚本在临时 Router 中设置 `modelsMax=1`，依次请求生成、向量、生成、向量、生成。首轮生成使用约 8K、16K 和 31K 的不同前缀，读取服务端 token 统计并检查缓存复用。后续切回生成模型时用短请求确认可用性。脚本核对网关 PID、模型状态、GPU 层数、输出及最终显存回落，不改动已保存的参数。
-
-测试仅支持单张 NVIDIA 显卡。启动前要求空闲显存超过较大模型文件大小加 1536 MiB，采样时低于 512 MiB 空闲则中止。整卡采样有间隔，不能保证捕获瞬时峰值或阻止显存不足。请先关闭其他高显存负载。
-
-需要额外验证双模型驻留时，在同一 PowerShell 会话中设置 `$env:LLAMA_TEST_DUAL = '1'` 再运行 `npm run test:stress`。该阶段要求空闲显存超过两个模型文件大小之和加 1024 MiB，使用 16K 生成上下文，并发请求文本与向量接口，再单独卸载向量模型并检查文本生成是否正常。可用 `Remove-Item Env:LLAMA_TEST_DUAL` 取消此选项。
-
 ### 构建便携包
 
 构建环境需要 Windows x64、.NET Framework 4.x (`csc.exe`)、Node.js 24 x64 及 Python 3（仅用标准库运行打包脚本）。在仓库根目录执行：
@@ -330,10 +293,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ## 参与贡献
 
-欢迎通过 Issue 或 Pull Request 参与改进：
-
-- Bug 反馈请附带运行方式（便携版/源码版）、系统环境、复现步骤与关键日志
-- 功能建议请说明使用场景与预期行为
+[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [发布验收](doc/verification/release-checklist.md)
 
 ## License
 
