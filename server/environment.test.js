@@ -1,9 +1,27 @@
 import test from 'node:test';
 import path from 'node:path';
-import { parseNvidia } from './hardware.js';
+import { parseNvidia, parseDevices } from './hardware.js';
+import { llamaManager } from './llamaManager.js';
 import { selectCudaVersion } from './cudaAssets.js';
 import assert from 'node:assert/strict';
 import { ensureEnvironment, environmentCandidates, selectWindowsBuild, resolveWindowsBuild, parseWindowsAssets } from './environment.js';
+
+test('空输出不代表 CPU 模式', () => {
+  assert.equal(parseDevices('').verified, false);
+  assert.deepEqual(parseDevices('Available devices:\r\n'), { verified: true, devices: [] });
+  assert.equal(parseDevices('Available devices:\n  CUDA0: GPU (8123 MiB)').devices.length, 1);
+});
+
+test('按已加载模型分别记录 GPU 层数，重载后清除旧结果', () => {
+  const manager = new llamaManager.constructor();
+  manager.status = 'RUNNING';
+  manager.routerModels = ['a', 'b'].map(id => ({ id, status: 'loaded' }));
+  manager.trackOffload('load_tensors: offloaded 33/33 layers to GPU', 'a');
+  manager.trackOffload('load_tensors: offloaded 0/25 layers to GPU', 'b');
+  assert.deepEqual(manager.getStatus().gpuLayers, [{ id: 'a', layers: '33/33' }, { id: 'b', layers: '0/25' }]);
+  manager.trackOffload('', 'a', true);
+  assert.deepEqual(manager.getStatus().gpuLayers, [{ id: 'b', layers: '0/25' }]);
+});
 
 const releases = [
   { assets: [{ name: 'nightly-tag.txt' }] },
@@ -75,6 +93,16 @@ test('选到文件夹或错误文件时返回安装引导，不联网', async t 
     assert.equal(result.canInstall, process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch));
   }
   assert.equal(network.mock.callCount(), 0);
+});
+
+test('程序存在但版本无法识别时保留路径和诊断信息', async () => {
+  const result = await ensureEnvironment({
+    candidates: [process.execPath],
+    check: file => file
+  });
+  assert.equal(result.state, 'error');
+  assert.equal(result.executablePath, process.execPath);
+  assert.match(result.message, /未识别到 llama-server 版本/);
 });
 
 test('本地缺少程序时仅报告缺失，不请求 GitHub', async t => {

@@ -2,6 +2,7 @@ import { configDir } from './paths.js';
 import express from 'express';
 import { closePicker, requestPicker } from './windowsPicker.js';
 import { ensureEnvironment, environmentCandidates } from './environment.js';
+import { inspectBackend } from './hardware.js';
 import { registerLauncher, stopRegisteredInstance } from './windowsLauncher.js';
 import { resolveModelParams } from '../src/utils/launchArgs.js';
 import fs from 'fs';
@@ -354,6 +355,8 @@ const handleDetectPaths = (req, res) => {
 let environment = { state: 'idle' };
 const shutdownSignal = new AbortController();
 let environmentTask;
+let probeId = 0;
+let deviceProbe;
 
 app.get('/api/environment', (req, res) => res.json(environment));
 app.post(['/api/environment', '/api/environment/check'], (req, res) => runEnvironmentCheck(req, res, false));
@@ -374,6 +377,7 @@ function runEnvironmentCheck(req, res, install) {
     }
     return res.json(environment);
   }
+  deviceProbe?.abort();
   const { config } = getEffectiveConfig();
   const details = { installing: install, requested };
   const report = (message, percent, update) => {
@@ -390,7 +394,7 @@ function runEnvironmentCheck(req, res, install) {
     check: checkedExecutable,
     report
   }).then(result => {
-    if (result.state === 'missing') {
+    if (result.state === 'missing' || result.state === 'error') {
       environment = { ...result, requested };
       return;
     }
@@ -400,7 +404,15 @@ function runEnvironmentCheck(req, res, install) {
       if (latest !== config.executablePath && latest !== executablePath) throw new Error('检测期间路径已更改，请重新检测');
       saveUserConfig({ executablePath });
     }
-    environment = { state: 'ready', ...result, requested };
+    const ready = { state: 'ready', ...result, requested, probeId: ++probeId };
+    environment = ready;
+    deviceProbe = new AbortController();
+    const signal = AbortSignal.any([shutdownSignal.signal, deviceProbe.signal]);
+    return inspectBackend(executablePath, signal, result.backend.runtime)
+      .catch(() => ({ ...result.backend, pending: false, verified: false }))
+      .then(backend => {
+        if (environment === ready) environment = { ...ready, backend };
+      });
   }).catch(err => { environment = { state: 'error', message: err.message, ...details }; });
 }
 

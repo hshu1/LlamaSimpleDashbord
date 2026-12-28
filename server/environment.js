@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
-import { inspectHardware, inspectBackend } from './hardware.js';
+import { inspectHardware, cudaRuntime } from './hardware.js';
 import { selectCudaVersion, extractWinCudaAssets } from './cudaAssets.js';
 import { findFileInDir } from './configManager.js';
 
@@ -102,7 +102,7 @@ export async function resolveWindowsBuild(arch, driver, report, signal) {
 }
 
 export async function verifyServer(file, signal) {
-  const { stdout, stderr } = await run(file, ['--version'], { signal, windowsHide: true, timeout: 15000, cwd: path.dirname(file) });
+  const { stdout, stderr } = await run(file, ['--version'], { signal, windowsHide: true, timeout: 60000, cwd: path.dirname(file) });
   const version = (stdout + '\n' + stderr).match(/version:\s*([^\r\n]+)/i);
   if (!version) throw new Error('未识别到 llama-server 版本');
   return version[1].trim();
@@ -150,7 +150,7 @@ async function installWindows(report, hardware, signal) {
     if (!file) throw new Error('安装包中未找到 llama-server.exe');
     report('正在验证 llama-server 及运行库…');
     const version = await verifyServer(file, signal);
-    const backend = await inspectBackend(file, signal);
+    const backend = { runtime: await cudaRuntime(path.dirname(file), signal), devices: [], pending: true };
     signal?.throwIfAborted();
     const target = path.join(runtimeDir, 'llama-' + path.basename(work).slice(-6));
     await fs.promises.rename(unpacked, target);
@@ -170,25 +170,37 @@ export function environmentCandidates(requested, saved, discover) {
 
 export async function ensureEnvironment({ candidates, pinned, check, report = () => {}, install = false, signal }) {
   report('正在检测显卡和驱动…');
-  const hardware = await inspectHardware(signal);
-  signal?.throwIfAborted();
-  report('正在检查本地程序和可用计算设备…', undefined, { hardware });
+  const hardwareTask = inspectHardware(signal);
+  let failure;
   for (const file of new Set(candidates)) {
     if (!file || !fs.existsSync(file)) continue;
+    let executablePath;
     try {
-      const executablePath = check(file);
-      const version = await verifyServer(executablePath, signal);
-      const backend = await inspectBackend(executablePath, signal);
+      executablePath = check(file);
+      report('正在检测显卡、驱动、CUDA 运行库和程序版本…');
+      const [hardware, runtime, version] = await Promise.all([
+        hardwareTask, cudaRuntime(path.dirname(executablePath), signal), verifyServer(executablePath, signal)
+      ]);
       signal?.throwIfAborted();
+      const backend = { runtime, devices: [], pending: true };
       return { executablePath, version, hardware, backend, installed: false };
-    } catch {
+    } catch (err) {
       signal?.throwIfAborted();
-      // 选到了目录、错误文件或损坏的程序时，继续走缺失引导。
+      if (executablePath) {
+        const reason = err.killed ? '版本检测超时（60 秒），请重试' : err.message;
+        failure ??= { state: 'error', executablePath, message: '已找到 llama-server，环境检测失败：' + reason };
+      }
     }
+  }
+  const hardware = await hardwareTask;
+  signal?.throwIfAborted();
+  if (failure && (pinned || install !== true)) {
+    return { ...failure, hardware, canInstall: !pinned && process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch) };
   }
   if (pinned) throw new Error('LLAMA_SERVER_EXECUTABLE 指定的程序不可用，请检查该环境变量和运行库');
   if (install !== true) {
     return { state: 'missing', hardware, canInstall: process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch) };
   }
+  report('正在准备安装…', undefined, { hardware });
   return installWindows(report, hardware, signal);
 }

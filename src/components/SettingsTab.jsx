@@ -31,17 +31,20 @@ import FileBrowserModal from './FileBrowserModal.jsx';
 
 import { modelAlias, runningAlias } from '../utils/modelNames.js';
 
-function EnvironmentSummary({ result }) {
+function EnvironmentSummary({ result, hasRuntime }) {
   const { hardware, backend, label } = result;
   const device = backend?.devices?.[0]?.split(' · ').pop()
     .replace(/^NVIDIA (GeForce )?/, '').replace(/ Laptop GPU$/, ' Laptop');
   const runtime = backend?.runtime || label;
-  const summary = device
-    ? [device, hardware?.cuda && '驱动支持 CUDA ' + hardware.cuda, runtime && '所选 ' + runtime].filter(Boolean).join(' · ')
-    : backend?.verified ? 'CPU 模式 · ' + hardware?.cpu : 'llama-server ' + result.version;
+  const cpuOnly = !hasRuntime && backend?.verified && !device;
+  const summary = [
+    cpuOnly ? 'CPU 模式' : device || hardware?.cards?.[0]?.name || 'llama-server ' + result.version,
+    runtime,
+    !hasRuntime && (backend?.pending ? '正在验证设备' : device ? 'GPU 可用' : !cpuOnly && 'GPU 待运行确认')
+  ].filter(Boolean).join(' · ');
   return (
     <span role="status" style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
-      <CheckCircle2 size={15} style={{ color: 'var(--c-emerald)', flexShrink: 0 }} />
+      <CheckCircle2 size={15} style={{ color: cpuOnly ? '#d99b22' : 'var(--c-emerald)', flexShrink: 0 }} />
       <span>{result.installed ? '已安装' : '检测通过'} · {summary}</span>
     </span>
   );
@@ -51,8 +54,8 @@ function EnvironmentDetails({ result }) {
   const { hardware, backend, label, available, reason } = result;
   if (!hardware) return null;
   const hasDevices = backend?.devices.length > 0;
-  const deviceStatus = hasDevices ? backend.devices.join('、')
-    : backend?.verified ? '未列出 GPU 设备，使用 CPU' : '未能确认计算设备';
+  const deviceStatus = backend?.pending ? '正在验证设备' : backend?.warning || (hasDevices ? backend.devices.join('、')
+    : backend?.verified ? '未列出 GPU 设备，使用 CPU' : '未能确认计算设备');
   const runtime = label || backend?.runtime || (hasDevices ? '已安装的加速版本'
     : backend?.verified ? 'CPU' : '版本类型未知');
   const rows = [
@@ -102,6 +105,24 @@ export default function SettingsModal({
   const [showDetails, setShowDetails] = useState(false);
   const [environment, setEnvironment] = useState({ state: 'idle' });
   const checking = environment.state === 'running';
+  useEffect(() => {
+    if (!isOpen || !environment.backend?.pending) return;
+    let stopped = false;
+    let timer;
+    const poll = async () => {
+      const next = await api.environmentStatus().catch(() => null);
+      if (stopped) return;
+      if (next?.probeId !== environment.probeId) {
+        setEnvironment(prev => prev === environment ? { ...prev, backend: { ...prev.backend, pending: false } } : prev);
+      } else if (next.backend?.pending) {
+        timer = setTimeout(poll, 300);
+      } else {
+        setEnvironment(prev => prev === environment ? next : prev);
+      }
+    };
+    timer = setTimeout(poll, 150);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [environment, isOpen]);
   const refreshedPath = React.useRef(null);
   const checkGeneration = React.useRef(0);
   const [formData, setFormData] = useState({
@@ -122,6 +143,7 @@ export default function SettingsModal({
   });
 
   const [pathCheck, setPathCheck] = useState(null);
+  const liveLayers = serverStatus?.runtimeExecutable === formData.executablePath ? serverStatus?.gpuLayers || [] : [];
   const pathMissing = !formData.executablePath.trim() || (pathCheck?.path === formData.executablePath
     ? !pathCheck.exists
     : formData.executablePath === config?.executablePath && configMeta.exeExists === false);
@@ -233,7 +255,7 @@ export default function SettingsModal({
       while (result.state === 'running') {
         if (stale()) return;
         setEnvironment(result);
-        await new Promise(resolve => setTimeout(resolve, 750));
+        await new Promise(resolve => setTimeout(resolve, install ? 750 : 150));
         result = await api.environmentStatus();
       }
       if (stale()) return;
@@ -241,6 +263,9 @@ export default function SettingsModal({
         throw new Error('检测结果与所选路径不一致，请重新启动控制台后再检测');
       }
       if (result.state === 'missing') setPathCheck({ path: formData.executablePath, exists: false });
+      if (result.state === 'error' && result.executablePath && selectedPath) {
+        setPathCheck({ path: formData.executablePath, exists: true });
+      }
       if (result.state === 'error' || result.state === 'missing') {
         setEnvironment(result);
         return;
@@ -547,7 +572,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
                   <div style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-color)', borderRadius: 8, padding: '9px 12px' }}>
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 12, lineHeight: 1.5 }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        {environment.state === 'ready' ? <EnvironmentSummary result={environment} />
+                        {environment.state === 'ready' ? <EnvironmentSummary result={environment} hasRuntime={liveLayers.length > 0} />
                           : environment.state === 'missing'
                             ? <span role="status" style={{ color: 'var(--c-rose)' }}>{environment.canInstall ? '未找到可用的 llama.cpp，请点击安装或重新选择文件。' : '未找到可用的 llama.cpp，请重新选择文件。'}</span>
                             : environment.installing ? '安装 llama.cpp' : '仅检测本机显卡、驱动和 llama.cpp。'}
@@ -571,6 +596,11 @@ curl ${currentEndpoint}/v1/chat/completions \\
                         </button>
                       )}
                     </div>
+                    {liveLayers.map(({ id, layers }) => (
+                      <div key={id} style={{ marginTop: 6, fontSize: 12, overflowWrap: 'anywhere' }}>
+                        {id} · {layers.startsWith('0/') ? '未卸载模型层到 GPU' : 'GPU 加速运行中'} · GPU 层数 {layers}
+                      </div>
+                    ))}
                     {showDetails && <EnvironmentDetails result={environment} />}
                     {(checking || environment.state === 'error') && (
                       <div role="status" style={{ marginTop: 10, fontSize: 12, overflowWrap: 'anywhere',

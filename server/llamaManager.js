@@ -52,6 +52,7 @@ class LlamaManager extends EventEmitter {
     this.errorMsg = null;
     this.logs = [];
     this.maxLogs = 2000;
+    this.offloads = new Map();
     this.healthCheckTimer = null;
     this.modelsPollTimer = null;
 
@@ -125,6 +126,11 @@ class LlamaManager extends EventEmitter {
 
     return {
       status: this.status,
+      runtimeExecutable: this.executablePath,
+      gpuLayers: this.status !== 'RUNNING' ? [] : (this.mode === 'single'
+        ? [{ id: this.activeAlias || this.activeModel, layers: this.offloads.get(null) }]
+        : loadedModels.map(m => ({ id: m.id, layers: this.offloads.get(m.id) })))
+        .filter(m => m.layers),
       mode: this.mode,
       pid: this.pid,
       activeModel: effectiveActiveModel,
@@ -370,6 +376,9 @@ class LlamaManager extends EventEmitter {
         }
       }
 
+      for (const model of updated) {
+        if (['unloaded', 'failed'].includes(model.status)) this.offloads.delete(model.id);
+      }
       this.routerModels = updated;
       const nextSummary = JSON.stringify(this.routerModels.map(m => `${m.id}:${m.status}`));
       if (prevSummary !== nextSummary) {
@@ -497,6 +506,7 @@ class LlamaManager extends EventEmitter {
 
     this.mode = mode === 'single' ? 'single' : 'router';
     this.executablePath = executablePath;
+    this.offloads.clear();
     this.status = 'STARTING';
     this.errorMsg = null;
     this.host = host;
@@ -621,6 +631,7 @@ class LlamaManager extends EventEmitter {
           if (spawnInfo) spawningModel = spawnInfo[1];
           else if (!childPort && !/\bload:\s+(?:spawning server instance with args:| {2,}\S)/.test(line)) spawningModel = null;
           const modelId = childPort ? childPorts.get(childPort) : spawningModel;
+          this.trackOffload(line, modelId, Boolean(spawnInfo));
           this.addLog(line, source, modelId, Boolean(spawnInfo));
           if (!childPort) this.checkStartupSuccess(line);
         });
@@ -688,6 +699,14 @@ class LlamaManager extends EventEmitter {
     }
     this.emit('status_change', this.getStatus());
     this.resolveStartupWaiters(true);
+  }
+
+  trackOffload(line, modelId, starting) {
+    if (starting) this.offloads.delete(modelId);
+    const match = line.match(/\boffloaded\s+(\d+\/\d+)\s+layers to GPU\b/i);
+    if (!match || (this.mode === 'router' && !modelId)) return;
+    this.offloads.set(this.mode === 'single' ? null : modelId, match[1]);
+    if (this.status === 'RUNNING') this.emit('status_change', this.getStatus());
   }
 
   checkStartupSuccess(logText) {

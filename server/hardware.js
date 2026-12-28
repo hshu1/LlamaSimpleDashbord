@@ -36,7 +36,7 @@ export async function inspectHardware(signal) {
   return { ...result, cpu };
 }
 
-async function cudaRuntime(directory, signal) {
+export async function cudaRuntime(directory, signal) {
   const names = await fs.readdir(directory).catch(() => []);
   if (!names.some(n => /^ggml-cuda\.dll$/i.test(n))) return '';
   const file = names.find(n => /^cudart64_\d+\.dll$/i.test(n));
@@ -51,15 +51,20 @@ async function cudaRuntime(directory, signal) {
   return 'CUDA ' + (version.match(/^(\d{2}\.\d+)\./)?.[1] || file.match(/\d+(?=\.dll)/i)[0] + '.x');
 }
 
-export async function inspectBackend(file, signal) {
+export async function inspectBackend(file, signal, runtime) {
   const cwd = path.dirname(file);
-  const [runtime, result] = await Promise.all([
-    cudaRuntime(cwd, signal),
-    run(file, ['--list-devices'], { ...options, signal, cwd, timeout: 15000 }).catch(() => null)
-  ]);
+  let warning;
+  const result = await run(file, ['--list-devices'], { ...options, signal, cwd, timeout: 15000 }).catch(err => {
+    if (err.killed) warning = '计算设备检测超时（15 秒），请重试';
+    return null;
+  });
   const output = result ? result.stdout + '\n' + result.stderr : '';
+  return { runtime, warning, ...parseDevices(output) };
+}
+
+export function parseDevices(output) {
   const devices = [...output.matchAll(/^\s*([\w.-]+\d+):\s+(.+?)\s*$/gm)]
     .filter(m => /^(CUDA|Vulkan|HIP|ROCm|SYCL|OpenCL|Metal)/i.test(m[1]))
     .map(m => m[1] + ' · ' + m[2].replace(/\s*\(\d+ MiB.*$/, ''));
-  return { runtime, devices, verified: !!devices.length || /Available devices:/i.test(output) };
+  return { devices, verified: !!devices.length || /(?:^|\n)\s*Available devices:\s*$/i.test(output) };
 }
