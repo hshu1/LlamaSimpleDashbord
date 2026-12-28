@@ -43,7 +43,7 @@ function buildParamsSignature(norm) {
   });
 }
 
-class LlamaManager extends EventEmitter {
+export class LlamaManager extends EventEmitter {
   constructor() {
     super();
     this.process = null;
@@ -77,6 +77,8 @@ class LlamaManager extends EventEmitter {
     this.aliasToFilename = new Map();         // alias -> filename
     this.dirtyIniAliases = new Set();         // 运行中修改过参数但尚未刷新进 INI 的 alias
     this.pendingLoadAliases = new Set();      // 乐观标记正在请求加载中的 alias
+    this.modelPollSequence = 0;
+    this.appliedModelPoll = 0;
     this.initialLoads = null;
     this.startupWaiters = [];
     this.stopPromise = null;
@@ -350,16 +352,24 @@ class LlamaManager extends EventEmitter {
   /**
    * 同步 Router 网关内所有模型的实时状态 (GET /models)
    */
-  async syncRouterModels() {
+  async syncRouterModels({ requireFresh = false } = {}) {
     if (this.mode !== 'router' || this.status !== 'RUNNING') {
       return this.routerModels;
     }
 
     const currentProc = this.process;
+    const poll = ++this.modelPollSequence;
     try {
       const res = await this.httpJsonRequest('GET', '/models', null, 3000);
       if (this.process !== currentProc || this.status !== 'RUNNING') return this.routerModels;
-      const list = Array.isArray(res?.data) ? res.data : [];
+      // 后发请求可能先返回，旧快照不能覆盖新状态。
+      if (poll < this.appliedModelPoll) return this.routerModels;
+      const list = res?.data;
+      const statusOf = item => typeof item.status === 'string' ? item.status : item.status?.value;
+      if (!Array.isArray(list) || list.some(item => !item?.id ||
+        (item.id !== 'default' && !statusOf(item)))) {
+        throw new Error('路由网关返回的模型列表无效');
+      }
 
       const prevStateMap = new Map(this.routerModels.map(m => [m.id, m.status]));
       const prevSummary = JSON.stringify(this.routerModels.map(m => `${m.id}:${m.status}`));
@@ -368,7 +378,7 @@ class LlamaManager extends EventEmitter {
       for (const item of list) {
         const alias = item.id;
         if (!alias || alias === 'default') continue;
-        let rawStatus = item?.status?.value || 'unloaded';
+        let rawStatus = statusOf(item);
         if (rawStatus === 'unloaded' && this.pendingLoadAliases.has(alias)) {
           rawStatus = 'loading';
         } else if (rawStatus === 'loaded' || rawStatus === 'failed') {
@@ -380,7 +390,7 @@ class LlamaManager extends EventEmitter {
         if (prevSt && prevSt !== 'loaded' && rawStatus === 'loaded') {
           this.addLog(`✅ 模型已加载就绪: ${alias}`, 'sys', alias);
         } else if (prevSt === 'loaded' && rawStatus === 'unloaded') {
-          this.addLog(`⏹️ 模型已卸载并释放显存: ${alias}`, 'sys', alias);
+          this.addLog(`⏹️ 路由网关已卸载模型: ${alias}`, 'sys', alias);
         }
 
         updated.push({
@@ -406,12 +416,14 @@ class LlamaManager extends EventEmitter {
       for (const model of updated) {
         if (['unloaded', 'failed'].includes(model.status)) this.offloads.delete(model.id);
       }
+      this.appliedModelPoll = poll;
       this.routerModels = updated;
       const nextSummary = JSON.stringify(this.routerModels.map(m => `${m.id}:${m.status}`));
       if (prevSummary !== nextSummary) {
         this.emit('status_change', this.getStatus());
       }
-    } catch {
+    } catch (err) {
+      if (requireFresh) throw err;
       // 网关刚启动或短暂繁忙时忽略单次轮询失败
     }
 
@@ -688,7 +700,7 @@ class LlamaManager extends EventEmitter {
         this.emit('status_change', this.getStatus());
       });
 
-      proc.on('close', (code) => {
+      proc.on('close', (code, signal) => {
         if (this.process !== proc) return;
         this.addLog(`🛑 llama-server 进程已退出 (代码: ${code})`, 'sys');
         if (this.status === 'STOPPING' && this.stopPromise) return;
@@ -698,6 +710,9 @@ class LlamaManager extends EventEmitter {
         if (this.status === 'STARTING') {
           this.status = 'ERROR';
           this.errorMsg = '网关或模型进程在就绪前退出，退出码 ' + code;
+        } else if (this.status === 'RUNNING' && (signal || code !== 0)) {
+          this.status = 'ERROR';
+          this.errorMsg = 'llama-server 异常退出，' + (signal ? '信号 ' + signal : '退出码 ' + code);
         } else this.status = 'STOPPED';
         this.cleanup();
         this.emit('status_change', this.getStatus());
@@ -986,7 +1001,14 @@ class LlamaManager extends EventEmitter {
       return this.stopServer();
     }
 
-    await this.syncRouterModels();
+    const unloadingProc = this.process;
+    const checkGateway = () => {
+      if (this.process !== unloadingProc || this.status !== 'RUNNING') {
+        throw new Error('卸载期间路由网关已停止或重启');
+      }
+    };
+    await this.syncRouterModels({ requireFresh: true });
+    checkGateway();
 
     const activeAliases = this.routerModels
       .filter(m => m.status === 'loaded' || m.status === 'loading')
@@ -1021,15 +1043,22 @@ class LlamaManager extends EventEmitter {
       })
     );
 
-    // 等待子进程实际退出并释放显存（llama-server /models/unload 为异步触发，通常 200~800ms 完成）
+    // /models/unload 为异步触发，必须由后续网关状态确认。
+    const beforeConfirmation = this.modelPollSequence;
+    let remaining = targetAliases;
     for (let attempt = 0; attempt < 16; attempt++) {
+      checkGateway();
       await this.syncRouterModels();
-      const stillLoaded = this.routerModels.some(
-        m => targetAliases.includes(m.id) && (m.status === 'loaded' || m.status === 'loading')
-      );
-      if (!stillLoaded) break;
-      await new Promise(r => setTimeout(r, 250));
+      checkGateway();
+      if (this.appliedModelPoll > beforeConfirmation) {
+        remaining = targetAliases.filter(alias => !this.routerModels.some(
+          m => m.id === alias && (m.status === 'unloaded' || m.status === 'failed')
+        ));
+      }
+      if (!remaining.length) break;
+      if (attempt < 15) await new Promise(r => setTimeout(r, 250));
     }
+    if (remaining.length) throw new Error(`未确认模型卸载完成：${remaining.join(', ')}，请刷新状态后重试`);
 
     // 若已清空全部驻留模型且存在尚未同步到 INI 的参数修改，趁空载瞬间静默刷新空网关 (~100ms)
     const remainingActive = this.routerModels.filter(m => m.status === 'loaded' || m.status === 'loading');

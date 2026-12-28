@@ -258,6 +258,7 @@ sealed class Dashboard : Form {
     string FetchText(string url, int timeoutMs) {
         var req = (HttpWebRequest)WebRequest.Create(url);
         req.UserAgent = "LlamaSimpleDashboard-Launcher/1.0";
+        req.AllowAutoRedirect = false;
         req.Timeout = timeoutMs;
         req.ReadWriteTimeout = timeoutMs;
         lock (downloadLock) activeDownload = req;
@@ -333,6 +334,20 @@ sealed class Dashboard : Form {
         mirrors.Add(new[] { "国内镜像 (npmmirror)", "https://npmmirror.com/mirrors/node" });
         mirrors.Add(new[] { "Node.js 官方源", "https://nodejs.org/dist" });
 
+        OnUi(delegate { hint.Text = "正在从 nodejs.org 获取 Node.js 24 官方校验清单..."; });
+        string expectedHash, zipName;
+        try {
+            string shasums = FetchText("https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt", 15000);
+            var match = Regex.Match(shasums, @"^([0-9a-fA-F]{64})\s+(node-v24\.\d+\.\d+-win-x64\.zip)\r?$", RegexOptions.Multiline);
+            if (!match.Success) throw new IOException("未能解析 Node.js v24 win-x64 下载清单");
+
+            expectedHash = match.Groups[1].Value.ToLowerInvariant();
+            zipName = match.Groups[2].Value;
+        } catch (WebException ex) {
+            if (exiting || stopping) throw new OperationCanceledException("下载已取消");
+            throw new IOException("无法获取 Node.js 官方校验清单，请检查网络或手动安装 Node.js 24 (x64)", ex);
+        }
+
         Exception lastError = null;
         foreach (string[] mirror in mirrors) {
             if (exiting || stopping) throw new OperationCanceledException("下载已取消");
@@ -341,16 +356,10 @@ sealed class Dashboard : Form {
             try {
                 OnUi(delegate {
                     status.Text = "●  正在准备 Node.js 运行时";
-                    hint.Text = "未检测到 Node.js 24 (x64)，正在从 " + mirrorName + " 获取版本信息...";
+                    hint.Text = "未检测到 Node.js 24 (x64)，正在从 " + mirrorName + " 下载安装包...";
                 });
                 Log("尝试从 " + mirrorName + " (" + mirrorBase + ") 下载 Node.js 运行时...");
 
-                string shasums = FetchText(mirrorBase + "/latest-v24.x/SHASUMS256.txt", 15000);
-                var match = Regex.Match(shasums, @"^([0-9a-fA-F]{64})\s+(node-v24\.\d+\.\d+-win-x64\.zip)\r?$", RegexOptions.Multiline);
-                if (!match.Success) throw new IOException("未能解析 Node.js v24 win-x64 下载清单");
-
-                string expectedHash = match.Groups[1].Value.ToLowerInvariant();
-                string zipName = match.Groups[2].Value;
                 string downloadUrl = mirrorBase + "/latest-v24.x/" + zipName;
 
                 if (File.Exists(tempZip)) File.Delete(tempZip);

@@ -1,3 +1,4 @@
+import { dashboardAccess, publicConfig } from './dashboardAccess.js';
 import { configDir } from './paths.js';
 import express from 'express';
 import { closePicker, requestPicker } from './windowsPicker.js';
@@ -63,22 +64,7 @@ const app = express();
 const PORT = process.env.PORT || 5175;
 
 const dashboardHost = '127.0.0.1';
-const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
-app.use((req, res, next) => {
-  try {
-    const host = req.get('host');
-    if (!host || /[\s/@?#\\]/.test(host)) throw new Error();
-    const authority = new URL('http://' + host);
-    if (!loopbackHosts.has(authority.hostname)) throw new Error();
-    const origin = req.get('origin');
-    if (origin && origin !== authority.origin) throw new Error();
-    if (req.get('sec-fetch-site') === 'cross-site') throw new Error();
-  } catch {
-    return res.status(403).json({ error: '控制台拒绝此来源' });
-  }
-  res.set('Cache-Control', 'no-store');
-  next();
-});
+app.use(dashboardAccess);
 app.use(express.json());
 
 const trustedExecutable = process.env.LLAMA_SERVER_EXECUTABLE;
@@ -184,9 +170,6 @@ function syncBookmarksWithSize(bookmarks, modelsPath) {
 
 // ----------------- API 路由 -----------------
 
-function publicConfig({ hfToken, hfTokenOrigin, ...config }) {
-  return { ...config, executablePath: trustedExecutable || config.executablePath, hasHfToken: Boolean(hfToken), hfTokenOrigin: hfTokenOrigin || null };
-}
 
 function savedTokenFor(config) {
   return endpoint => new URL(endpoint).origin === config.hfTokenOrigin ? config.hfToken : '';
@@ -205,7 +188,7 @@ app.get('/api/config', (req, res) => {
 
     res.json({
       success: true,
-      config: publicConfig(config),
+      config: publicConfig(config, trustedExecutable),
       isCustomized,
       overriddenKeys,
       detected: {
@@ -233,7 +216,7 @@ app.post('/api/config', (req, res) => {
     res.json({ 
       success: true, 
       message: '个人配置已成功保存至 SQLite 存储', 
-      config: publicConfig(config),
+      config: publicConfig(config, trustedExecutable),
       isCustomized,
       overriddenKeys
     });
@@ -249,7 +232,7 @@ app.post('/api/config/reset', (req, res) => {
     res.json({ 
       success: true, 
       message: '已恢复出厂默认初始化配置 (JSON)', 
-      config: publicConfig(config)
+      config: publicConfig(config, trustedExecutable)
     });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });

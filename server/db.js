@@ -1,3 +1,4 @@
+import { snapshot } from './dbBackup.js';
 import { configDir } from './paths.js';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
@@ -29,27 +30,54 @@ let dbInstance = null;
 export function getDb() {
   if (dbInstance) return dbInstance;
 
-  dbInstance = new DatabaseSync(DB_PATH);
-
-  // 开启 WAL 模式以获得最佳并发与读写性能
-  try {
-    dbInstance.exec('PRAGMA journal_mode = WAL;');
-  } catch (e) {
-    // 忽略特定环境警告
-  }
-
-  // 初始化数据库表
-  const existingBookmarks = dbInstance.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bookmarks'").get();
-  transaction(() => {
-    initSchema(dbInstance);
-    dbInstance.exec('CREATE TABLE IF NOT EXISTS storage_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    dbInstance.prepare('INSERT OR IGNORE INTO storage_state VALUES (?, ?)').run('bookmarks', existingBookmarks ? 'ready' : 'pending');
-  });
-
-  // 尝试自动迁移旧版 JSON 数据（如果数据库为空且存在历史数据）
-  migrateLegacyJsonData(dbInstance);
-
+  dbInstance = openDatabase(DB_PATH);
   return dbInstance;
+}
+
+const additions = {
+  presets: { model_filename: 'TEXT DEFAULT NULL', priority: 'REAL DEFAULT 50.0', created_at: "TEXT DEFAULT ''" },
+  bookmarks: { category: "TEXT DEFAULT ''", supports_vision: 'INTEGER DEFAULT 0', mmproj_filename: "TEXT DEFAULT ''" },
+  model_metadata: { api_alias: "TEXT DEFAULT ''", launch_params: 'TEXT DEFAULT NULL' }
+};
+
+export function openDatabase(file) {
+  const db = new DatabaseSync(file);
+  let saved;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    try { db.exec('PRAGMA journal_mode = WAL'); } catch { /* retain current journal mode */ }
+    db.exec('BEGIN IMMEDIATE');
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name));
+    const changes = [];
+    for (const [table, fields] of Object.entries(additions)) {
+      if (!tables.has(table)) continue;
+      const columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(r => r.name.toLowerCase()));
+      for (const [column, type] of Object.entries(fields)) {
+        if (!columns.has(column)) changes.push(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+    }
+    const missing = ['user_settings', 'storage_state', ...Object.keys(additions)].some(t => !tables.has(t));
+    const pending = missing || db.prepare("SELECT count(*) AS n FROM storage_state WHERE key IN ('bookmarks','bookmarks_vision_v1') AND value='ready'").get().n !== 2;
+    let defaults;
+    if (pending) {
+      // Missing templates are retryable. All actual writes must succeed together.
+      try { defaults = getDefaultBookmarks(); }
+      catch (err) { console.error('[Storage] 默认收藏加载失败：', err.message); }
+    }
+    if (tables.size && (missing || changes.length || defaults)) saved = snapshot(file, 'migration');
+
+    initSchema(db);
+    for (const sql of changes) db.exec(sql);
+    db.exec('CREATE TABLE IF NOT EXISTS storage_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.prepare('INSERT OR IGNORE INTO storage_state (key, value) VALUES (?, ?)').run('bookmarks', tables.has('bookmarks') ? 'ready' : 'pending');
+    if (defaults) migrateLegacyJsonData(db, defaults);
+    db.exec('COMMIT');
+    return db;
+  } catch (cause) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.close();
+    throw new Error('数据库初始化失败：' + cause.message + (saved ? '，迁移前备份 ' + saved : ''), { cause });
+  }
 }
 
 /**
@@ -82,23 +110,6 @@ function initSchema(db) {
     );
   `);
 
-  // 动态自动迁移旧数据表结构（增加字段）
-  try {
-    const tableInfo = db.prepare('PRAGMA table_info(presets)').all();
-    const columnNames = tableInfo.map(c => c.name);
-    if (!columnNames.includes('model_filename')) {
-      db.exec('ALTER TABLE presets ADD COLUMN model_filename TEXT DEFAULT NULL;');
-    }
-    if (!columnNames.includes('priority')) {
-      db.exec('ALTER TABLE presets ADD COLUMN priority REAL DEFAULT 50.0;');
-    }
-    if (!columnNames.includes('created_at')) {
-      db.exec("ALTER TABLE presets ADD COLUMN created_at TEXT DEFAULT '';");
-    }
-  } catch (e) {
-    console.error('[Storage] 自动迁移 presets 表结构异常:', e);
-  }
-
   // 3. 模型收藏夹表
   db.exec(`
     CREATE TABLE IF NOT EXISTS bookmarks (
@@ -118,23 +129,6 @@ function initSchema(db) {
     );
   `);
 
-  // 动态自动迁移 bookmarks 表结构（增加分类与视觉能力字段）
-  try {
-    const bmInfo = db.prepare('PRAGMA table_info(bookmarks)').all();
-    const bmCols = bmInfo.map(c => c.name);
-    if (!bmCols.includes('category')) {
-      db.exec("ALTER TABLE bookmarks ADD COLUMN category TEXT DEFAULT '';");
-    }
-    if (!bmCols.includes('supports_vision')) {
-      db.exec('ALTER TABLE bookmarks ADD COLUMN supports_vision INTEGER DEFAULT 0;');
-    }
-    if (!bmCols.includes('mmproj_filename')) {
-      db.exec("ALTER TABLE bookmarks ADD COLUMN mmproj_filename TEXT DEFAULT '';");
-    }
-  } catch (e) {
-    console.error('[Storage] 自动迁移 bookmarks 表结构异常:', e);
-  }
-
   // 4. 模型元数据与管理状态表 (支持隐藏、失效标记、自定义别名与备注)
   db.exec(`
     CREATE TABLE IF NOT EXISTS model_metadata (
@@ -144,93 +138,64 @@ function initSchema(db) {
       is_hidden INTEGER DEFAULT 0,
       is_broken INTEGER DEFAULT 0,
       tags TEXT DEFAULT '[]',
+      api_alias TEXT DEFAULT '',
       launch_params TEXT DEFAULT NULL,
       updated_at TEXT NOT NULL
     );
   `);
-
-  // 动态自动迁移 model_metadata 表结构（增加 launch_params 字段）
-  try {
-    const metaInfo = db.prepare('PRAGMA table_info(model_metadata)').all();
-    const metaCols = metaInfo.map(c => c.name);
-    if (!metaCols.includes('api_alias')) {
-      db.exec("ALTER TABLE model_metadata ADD COLUMN api_alias TEXT DEFAULT ''");
-    }
-    if (!metaCols.includes('launch_params')) {
-      db.exec('ALTER TABLE model_metadata ADD COLUMN launch_params TEXT DEFAULT NULL;');
-    }
-  } catch (e) {
-    console.error('[Storage] 自动迁移 model_metadata 表结构异常:', e);
-  }
 }
 
 /**
  * 平滑迁移或初始化默认 JSON 文件数据到 SQLite
  */
-function migrateLegacyJsonData(db) {
+function migrateLegacyJsonData(db, defaults) {
   if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get()?.value === 'pending') {
-    try {
-      transaction(() => {
-        if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get().value !== 'pending') return;
-        // 初始化模板此前读取失败时，保留用户在此期间添加的收藏。
-        if (!db.prepare('SELECT 1 FROM bookmarks LIMIT 1').get()) insertDefaultBookmarks(db, getDefaultBookmarks());
-        db.exec("UPDATE storage_state SET value='ready' WHERE key='bookmarks'");
-      });
-    } catch (err) {
-      console.error('[Storage] 默认收藏加载失败：', err.message);
-    }
+    // 初始化模板此前读取失败时，保留用户在此期间添加的收藏。
+    if (!db.prepare('SELECT 1 FROM bookmarks LIMIT 1').get()) insertDefaultBookmarks(db, defaults);
+    db.exec("UPDATE storage_state SET value='ready' WHERE key='bookmarks'");
   }
 
-  // 一次性分类回填与 Qwen3.5-9B 视觉投影模型补充（幂等）
   const visionState = db.prepare("SELECT value FROM storage_state WHERE key='bookmarks_vision_v1'").get()?.value;
-  if (visionState !== 'ready') {
+  if (visionState === 'ready') return;
+  const defaultByKey = new Map(
+    defaults.map(item => [`${String(item.repoId).toLowerCase()}::${String(item.filename).toLowerCase()}`, item])
+  );
+  const rows = db.prepare('SELECT id, repo_id, filename, tags, category, supports_vision, mmproj_filename FROM bookmarks').all();
+  const updateStmt = db.prepare(
+    'UPDATE bookmarks SET category = ?, supports_vision = ?, mmproj_filename = ? WHERE id = ?'
+  );
+  for (const r of rows) {
+    let tags = [];
     try {
-      const defaults = getDefaultBookmarks();
-      const defaultByKey = new Map(
-        defaults.map(item => [`${String(item.repoId).toLowerCase()}::${String(item.filename).toLowerCase()}`, item])
-      );
-      transaction(() => {
-        const rows = db.prepare('SELECT id, repo_id, filename, tags, category, supports_vision, mmproj_filename FROM bookmarks').all();
-        const updateStmt = db.prepare(
-          'UPDATE bookmarks SET category = ?, supports_vision = ?, mmproj_filename = ? WHERE id = ?'
-        );
-        for (const r of rows) {
-          let tags = [];
-          try {
-            const parsed = JSON.parse(r.tags || '[]');
-            if (Array.isArray(parsed)) tags = parsed;
-          } catch {}
-          const key = `${String(r.repo_id || '').toLowerCase()}::${String(r.filename || '').toLowerCase()}`;
-          const def = defaultByKey.get(key);
-          const category = normalizeBookmarkCategory(r.category) || inferBookmarkCategory({
-            filename: r.filename,
-            repoId: r.repo_id,
-            tags,
-            category: def?.category
-          });
-          const supportsVision = category === 'chat'
-            ? (r.supports_vision ? 1 : (def?.supportsVision ? 1 : 0))
-            : 0;
-          const mmprojFilename = category === 'chat'
-            ? ((r.mmproj_filename || '').trim() || (def?.mmprojFilename || ''))
-            : '';
-          updateStmt.run(category, supportsVision, mmprojFilename, r.id);
-        }
-
-        // 若默认模板中存在视觉投影收藏（如 Qwen3.5-9B mmproj），且当前库里尚未收藏则补充
-        const visionDefaults = defaults.filter(item => item.category === 'mmproj');
-        const existsStmt = db.prepare('SELECT 1 FROM bookmarks WHERE repo_id = ? AND filename = ?');
-        const toInsert = visionDefaults.filter(item => !existsStmt.get(item.repoId, item.filename));
-        if (toInsert.length > 0) {
-          insertDefaultBookmarks(db, toInsert);
-        }
-
-        db.prepare("INSERT OR REPLACE INTO storage_state (key, value) VALUES ('bookmarks_vision_v1', 'ready')").run();
-      });
-    } catch (err) {
-      console.error('[Storage] 收藏夹分类与视觉模型迁移失败：', err.message);
-    }
+      const parsed = JSON.parse(r.tags || '[]');
+      if (Array.isArray(parsed)) tags = parsed;
+    } catch {}
+    const key = `${String(r.repo_id || '').toLowerCase()}::${String(r.filename || '').toLowerCase()}`;
+    const def = defaultByKey.get(key);
+    const category = normalizeBookmarkCategory(r.category) || inferBookmarkCategory({
+      filename: r.filename,
+      repoId: r.repo_id,
+      tags,
+      category: def?.category
+    });
+    const supportsVision = category === 'chat'
+      ? (r.supports_vision ? 1 : (def?.supportsVision ? 1 : 0))
+      : 0;
+    const mmprojFilename = category === 'chat'
+      ? ((r.mmproj_filename || '').trim() || (def?.mmprojFilename || ''))
+      : '';
+    updateStmt.run(category, supportsVision, mmprojFilename, r.id);
   }
+
+  // 若默认模板中存在视觉投影收藏（如 Qwen3.5-9B mmproj），且当前库里尚未收藏则补充
+  const visionDefaults = defaults.filter(item => item.category === 'mmproj');
+  const existsStmt = db.prepare('SELECT 1 FROM bookmarks WHERE repo_id = ? AND filename = ?');
+  const toInsert = visionDefaults.filter(item => !existsStmt.get(item.repoId, item.filename));
+  if (toInsert.length > 0) {
+    insertDefaultBookmarks(db, toInsert);
+  }
+
+  db.prepare("INSERT OR REPLACE INTO storage_state (key, value) VALUES ('bookmarks_vision_v1', 'ready')").run();
 }
 
 // SAVEPOINT 支持配置保存与批量模型元数据更新共用同一外层事务。

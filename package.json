@@ -5,6 +5,10 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "test": "node --test",
+    "test:llama": "node --test scripts/verifyLlama.mjs",
+    "test:gpu": "node --test scripts/verifyGpu.mjs",
+    "test:stress": "node --test scripts/verifyStress.mjs",
     "setup": "node scripts/setup_env.mjs",
     "dev": "node scripts/dev.js",
     "dev:client": "vite",

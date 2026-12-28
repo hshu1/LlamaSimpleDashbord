@@ -105,7 +105,9 @@ Llama.cpp 调度控制台适合以下场景：
 
 ### Windows 便携版（推荐）
 
-便携包为超轻量包（约 1 MB），**不内置** Node.js、Python、推理引擎与模型。启动器依赖 Windows .NET Framework 4.x，启动时会自动检测本机 Node.js 24 (x64)，若缺失则自动从国内镜像（失败回退官方源）下载并校验解压至 `runtime/node.exe`；模型下载由纯 Node.js 实现，无需 Python。
+便携包为超轻量包（约 1 MB），**不内置** Node.js、Python、推理引擎与模型。启动器依赖 Windows .NET Framework 4.x，启动时会自动检测本机 Node.js 24 (x64)，若缺失则先从 nodejs.org 获取官方 SHA-256 清单，再从国内镜像（失败回退官方源）下载 ZIP，校验通过后解压至 `runtime/node.exe`；模型下载由纯 Node.js 实现，无需 Python。
+
+若无法访问 nodejs.org，请预先安装 Node.js 24 x64。设置 `LLAMA_NODE_MIRROR` 仅改变 ZIP 的首选下载源。升级前请退出程序并备份便携版的 `config/`（源码版为 `server/config/`）。
 
 1. 将便携版 ZIP 解压到任意可写目录，双击 `LlamaSimpleDashboard.exe`（若本机未安装 Node.js 24，首次启动会自动下载运行时）。
 2. 首次启动会自动打开浏览器设置页，点击「环境检测」按提示下载安装 `llama.cpp`，或手动选择已有的 `llama-server.exe`。
@@ -155,9 +157,71 @@ npm run dev
 # 生产模式（按需构建前端并由后端单端口托管: 5175）
 npm start
 
+# 运行自动化测试
+npm test
+
 # 仅强制重新构建前端
 npm run build
 ```
+
+### 数据库升级与离线恢复
+
+配置数据库仍为 `lamma.db`。已有数据库需要补表、补列或执行收藏迁移时，程序先创建包含已提交 WAL 数据的 SQLite 快照，并检查完整性。备份失败会中止升级，迁移写入失败会自动回滚。首次新建和正常重复启动不生成快照。
+
+便携版快照位于 `config/backups/`，源码版位于 `server/config/backups/`。备份可能包含 HF Token 等私密配置，请勿上传或分享。快照不会自动清理，仅覆盖 SQLite 数据，不包含 GGUF、下载队列等外部文件。
+
+**恢复前请完全退出控制台和托盘启动器，确认没有其他实例使用该目录。** 先单独复制整个配置目录，再在对应根目录打开 PowerShell，按时间选择快照。将示例文件名换成实际文件名，不带目录。
+
+```powershell
+# 源码版
+Get-ChildItem .\server\config\backups\*.db
+node .\server\restoreDb.mjs --offline "migration-实际文件名.db"
+
+# 便携版（若使用系统 Node.js 24，可将 .\runtime\node.exe 换成 node）
+Get-ChildItem .\config\backups\*.db
+.\runtime\node.exe .\app\server\restoreDb.mjs --offline-portable "migration-实际文件名.db"
+```
+
+恢复会用快照替换整个数据库。工具先校验备份，并为现有非空库生成 `restore-*.db`，需要撤销时可用同一命令恢复它。若现有库已损坏且无法备份，工具会停止，保留原文件。恢复旧结构后，新版下次启动会重新迁移。请勿单独替换主库或删除 WAL 文件。
+
+### Windows 真实进程测试
+
+选择本机可信的 llama-server 和支持 embeddings 的 GGUF。在源码根目录执行以下命令，替换两个示例路径。
+
+```powershell
+$env:LLAMA_TEST_EXE = 'D:\llama.cpp\llama-server.exe'
+$env:LLAMA_TEST_MODEL = 'D:\models\bge-m3-Q8_0.gguf'
+npm run test:llama
+```
+
+此测试使用临时回环端口、临时路由 INI 和零 GPU 卸载层，验证异常退出、同端口重启、并发停止和路由子进程清理。需要允许 PowerShell 查询 Windows 子进程。常规 `npm test` 不需要模型或推理引擎。
+
+### NVIDIA 显存验收
+
+单张 NVIDIA 显卡、可用的 `nvidia-smi` 和 CUDA 版 llama-server 需要提前准备好。选用能完整放入显存的单文件生成模型，关闭其他高显存负载。脚本会拒绝空闲显存小于等于模型文件大小加 1 GiB 的情况，该预留量不能保证所有架构都能加载。
+
+```powershell
+$env:LLAMA_TEST_EXE = 'D:\llama.cpp\llama-server.exe'
+$env:LLAMA_TEST_MODEL = 'D:\models\Qwen3.5-9B-distill-r036-Q4_K_M.gguf'
+npm run test:gpu
+```
+
+测试使用独立进程、随机回环端口、1024 上下文和 128 批量大小。仅测试进程提高日志级别以核对 GPU 层数。脚本检查真实文本生成、全层 GPU 加载、显存增量、正常停止、强制终止测试进程和 Router 两轮加载与卸载。每次释放后要求连续三次整卡占用不超过相应基线 128 MiB，其他应用也会影响结果。冷启动指启动新进程，不清空系统文件缓存或驱动缓存。
+
+### 32K 上下文和多模型切换
+
+沿用上面的两个环境变量，并增加一个独立的向量模型。生成模型需支持至少 32768 token 上下文，测试提示词按 Qwen 分词设计。向量模型的文件名应能被识别为 embedding 类型，如 BGE-M3。
+
+```powershell
+$env:LLAMA_TEST_EMBED = 'D:\models\bge-m3-Q8_0.gguf'
+npm run test:stress
+```
+
+脚本在临时 Router 中设置 `modelsMax=1`，依次请求生成、向量、生成、向量、生成。首轮生成使用约 8K、16K 和 31K 的不同前缀，读取服务端 token 统计并检查缓存复用。后续切回生成模型时用短请求确认可用性。脚本核对网关 PID、模型状态、GPU 层数、输出及最终显存回落，不改动已保存的参数。
+
+测试仅支持单张 NVIDIA 显卡。启动前要求空闲显存超过较大模型文件大小加 1536 MiB，采样时低于 512 MiB 空闲则中止。整卡采样有间隔，不能保证捕获瞬时峰值或阻止显存不足。请先关闭其他高显存负载。
+
+需要额外验证双模型驻留时，在同一 PowerShell 会话中设置 `$env:LLAMA_TEST_DUAL = '1'` 再运行 `npm run test:stress`。该阶段要求空闲显存超过两个模型文件大小之和加 1024 MiB，使用 16K 生成上下文，并发请求文本与向量接口，再单独卸载向量模型并检查文本生成是否正常。可用 `Remove-Item Env:LLAMA_TEST_DUAL` 取消此选项。
 
 ### 构建便携包
 

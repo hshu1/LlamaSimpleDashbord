@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 function fixture(t) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-build-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir().includes('#') ? process.cwd() : os.tmpdir(), 'dashboard-build-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   for (const dir of ['src', 'node_modules']) fs.mkdirSync(path.join(cwd, dir));
   fs.writeFileSync(path.join(cwd, 'index.html'), '<script type="module" src="/src/main.js"></script>');
