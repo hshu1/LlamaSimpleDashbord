@@ -21,6 +21,15 @@ export function parseNvidia(xml) {
   };
 }
 
+export async function inspectCudaDriver(signal) {
+  const smi = await run(
+    process.platform === 'win32' ? 'nvidia-smi.exe' : 'nvidia-smi',
+    ['-q', '-x'],
+    { ...options, signal }
+  ).catch(() => null);
+  return parseNvidia(smi?.stdout || '');
+}
+
 export async function inspectHardware(signal) {
   const cpu = os.cpus()[0]?.model?.trim() || process.arch;
   const [smi, adapters] = await Promise.all([

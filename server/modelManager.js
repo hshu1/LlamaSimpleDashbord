@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
-import { getAllModelMetadata } from './db.js';
+import { getAllBookmarks, getAllModelMetadata, getDefaultBookmarks, getRecommendedModelParams } from './db.js';
 
 /**
  * 格式化字节大小为人类可读字符串
@@ -181,6 +181,32 @@ export async function getLocalModels(modelsDir) {
     const models = [];
     let totalSizeBytes = 0;
     const metadataMap = getAllModelMetadata();
+    const repoNameByFile = new Map();
+    const bookmarkByFile = new Map();
+    const lookupKey = (name = '') => {
+      const clean = String(name).replaceAll('\\', '/').trim();
+      return process.platform === 'win32' ? clean.toLowerCase() : clean;
+    };
+    const registerBookmark = (item) => {
+      if (!item?.filename) return;
+      const key = lookupKey(item.filename);
+      if (item.repoId) repoNameByFile.set(key, item.repoId);
+      bookmarkByFile.set(key, item);
+    };
+    try {
+      for (const item of getDefaultBookmarks()) registerBookmark(item);
+    } catch {}
+    try {
+      for (const item of getAllBookmarks()) registerBookmark(item);
+    } catch {}
+    const resolveDefaultName = (filename) => {
+      const key = lookupKey(filename);
+      return repoNameByFile.get(key) || repoNameByFile.get(path.posix.basename(key)) || '';
+    };
+    const resolveBookmark = (filename) => {
+      const key = lookupKey(filename);
+      return bookmarkByFile.get(key) || bookmarkByFile.get(path.posix.basename(key)) || null;
+    };
     const root = path.resolve(modelsDir);
     const directories = [''];
 
@@ -207,13 +233,18 @@ export async function getLocalModels(modelsDir) {
           const meta = metadataMap[filename] || {};
           const ggufMeta = readGgufMetadata(fullPath, stats);
 
-          // 优先使用 GGUF 头部的 pooling_type / 架构判断模型类型，缺失时回退文件名识别
-          const isRerankModel = ggufMeta?.poolingType === 4 || (ggufMeta?.poolingType == null && /rerank/i.test(entry.name));
-          const isEmbeddingModel = !isRerankModel && (
+          // 优先使用 GGUF 头部的 architecture / pooling_type 判断模型类型，缺失时回退文件名识别
+          const isMmprojModel = ggufMeta?.architecture === 'clip' || /mmproj/i.test(entry.name);
+          const isRerankModel = !isMmprojModel && (ggufMeta?.poolingType === 4 || (ggufMeta?.poolingType == null && /rerank/i.test(entry.name)));
+          const isEmbeddingModel = !isMmprojModel && !isRerankModel && (
             (ggufMeta?.poolingType >= 1 && ggufMeta?.poolingType <= 3) ||
             (ggufMeta?.architecture && ENCODER_ONLY_ARCHS.has(ggufMeta.architecture)) ||
             (ggufMeta?.poolingType == null && /embed|bge/i.test(entry.name))
           );
+
+          const bm = resolveBookmark(filename);
+          const supportsVision = Boolean(bm?.supportsVision);
+          const mmprojFilename = bm?.mmprojFilename || '';
 
           models.push({
             filename,
@@ -225,15 +256,20 @@ export async function getLocalModels(modelsDir) {
             params,
             family,
             customName: meta.customName || '',
+            defaultName: resolveDefaultName(filename),
             apiAlias: meta.apiAlias || '',
             description: meta.description || '',
             isHidden: meta.isHidden === true,
             isBroken: meta.isBroken === true,
             tags: meta.tags || [],
             launchParams: meta.launchParams || null,
+            recommendedParams: getRecommendedModelParams(filename),
             ggufMeta,
+            isMmprojModel,
             isRerankModel,
-            isEmbeddingModel
+            isEmbeddingModel,
+            supportsVision,
+            mmprojFilename
           });
         } catch (e) {
           console.error(`Error getting stats for ${filename}:`, e);

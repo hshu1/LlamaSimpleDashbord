@@ -9,12 +9,18 @@ set "LLAMA_RESTART_INSTANCE=1"
 set "LLAMA_OPEN_BROWSER=1"
 set "PORT=5175"
 set "NODE_ENV=production"
+:RUN_LOOP
 if exist "src\" (
   node packaging\start.mjs
 ) else (
   node server\index.js
 )
 set "DASHBOARD_EXIT=%errorlevel%"
+if "%DASHBOARD_EXIT%"=="75" (
+  set "LLAMA_OPEN_BROWSER=0"
+  echo.
+  goto RUN_LOOP
+)
 if "%DASHBOARD_EXIT%"=="0" exit /b 0
 echo.
 echo [ERROR] Dashboard stopped with exit code %DASHBOARD_EXIT%.

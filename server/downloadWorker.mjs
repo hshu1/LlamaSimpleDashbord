@@ -30,8 +30,18 @@ export function strongEtag(value) {
 }
 
 export function resourceId(finalUrl) {
-  // 重定向可能指向不同的资源；仅保存摘要，避免落盘签名 URL。
-  return crypto.createHash('sha256').update(String(finalUrl), 'utf8').digest('hex');
+  // 重定向通常会附加临时签名参数（Expires / X-Amz-Signature 等），
+  // 仅对去除 query/hash 后的规范路径计算摘要，避免落盘签名 URL 或因签名刷新导致误判。
+  let normalized = String(finalUrl);
+  try {
+    const parsed = new URL(normalized);
+    parsed.search = '';
+    parsed.hash = '';
+    normalized = parsed.toString();
+  } catch {
+    // 非标准 URL 字符串回退原始值
+  }
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
 function removePartialFiles(emit, ...paths) {
@@ -198,18 +208,27 @@ export async function downloadStream(
   }
 
   let previous = {};
+  let previousTotalBytes = null;
   if (downloadedBytes > 0) {
     try {
       previous = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
     } catch {
       previous = {};
     }
+    previousTotalBytes =
+      typeof previous?.totalBytes === 'number' && Number.isSafeInteger(previous.totalBytes) && previous.totalBytes > 0
+        ? previous.totalBytes
+        : null;
+    const sameLogicalTarget =
+      (previous?.repoId === repoId && previous?.filename === filename) ||
+      previous?.url === url;
+    const validOffset = previousTotalBytes === null || downloadedBytes <= previousTotalBytes;
     if (
       previous &&
       typeof previous === 'object' &&
-      previous.url === url &&
+      sameLogicalTarget &&
       strongEtag(previous.etag) &&
-      previous.resource
+      validOffset
     ) {
       headers.Range = `bytes=${downloadedBytes}-`;
       headers['If-Range'] = previous.etag;
@@ -221,23 +240,53 @@ export async function downloadStream(
     let { response, finalUrl } = await openWithRedirects(url, headers, fetchImpl);
 
     if (response.status === 416 && 'Range' in headers) {
+      const contentRange416 = response.headers.get('content-range') || '';
+      const etag416 = response.headers.get('etag');
       await cancelResponse(response);
+      if (
+        previousTotalBytes !== null &&
+        downloadedBytes === previousTotalBytes &&
+        contentRange416 === `bytes */${previousTotalBytes}` &&
+        etag416 === previous.etag
+      ) {
+        const totalFormatted = formatBytes(downloadedBytes);
+        emit({
+          type: 'start',
+          total_bytes: downloadedBytes,
+          total_formatted: totalFormatted,
+          downloaded: downloadedBytes,
+          downloaded_formatted: totalFormatted,
+          resume: true
+        });
+        fs.renameSync(tempPath, targetPath);
+        removePartialFiles(emit, metadataPath);
+        const duration = Math.round(((Date.now() - startTime) / 1000) * 100) / 100;
+        emit({
+          type: 'completed',
+          file_path: targetPath,
+          file_size: downloadedBytes,
+          file_size_formatted: totalFormatted,
+          duration
+        });
+        return true;
+      }
       delete headers.Range;
       delete headers['If-Range'];
       downloadedBytes = 0;
       ({ response, finalUrl } = await openWithRedirects(url, headers, fetchImpl));
     }
 
-    if (
-      response.status === 206 &&
-      'Range' in headers &&
-      (response.headers.get('etag') !== previous.etag || resourceId(finalUrl) !== previous.resource)
-    ) {
-      await cancelResponse(response);
-      delete headers.Range;
-      delete headers['If-Range'];
-      downloadedBytes = 0;
-      ({ response, finalUrl } = await openWithRedirects(url, headers, fetchImpl));
+    if (response.status === 206 && 'Range' in headers) {
+      const contentRange = response.headers.get('content-range') || '';
+      const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange);
+      const totalMismatch = match && previousTotalBytes !== null && Number(match[3]) !== previousTotalBytes;
+      if (response.headers.get('etag') !== previous.etag || totalMismatch) {
+        await cancelResponse(response);
+        delete headers.Range;
+        delete headers['If-Range'];
+        downloadedBytes = 0;
+        ({ response, finalUrl } = await openWithRedirects(url, headers, fetchImpl));
+      }
     }
 
     const status = response.status;
@@ -278,13 +327,19 @@ export async function downloadStream(
 
     const fd = fs.openSync(tempPath, downloadedBytes > 0 ? 'a' : 'w');
     try {
-      if (status === 200) {
-        // 此时临时文件已截断。即使写元数据时中断，旧字节也不会被标为新版本。
+      if (
+        status === 200 ||
+        (status === 206 && (previous.repoId !== repoId || previous.filename !== filename || previousTotalBytes === null))
+      ) {
+        // 200 时临时文件已截断；206 时已通过强 ETag 与总大小校验，可安全补全旧版断点元数据。
         fs.writeFileSync(
           metadataPath,
           JSON.stringify({
+            repoId,
+            filename,
             url,
             etag: response.headers.get('etag'),
+            totalBytes,
             resource: resourceId(finalUrl)
           }),
           'utf8'

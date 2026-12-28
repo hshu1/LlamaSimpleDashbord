@@ -51,16 +51,53 @@ try {
   clearProgress();
 
   process.env.LLAMA_SOURCE_CONSOLE = '1';
-  const [{ server }, { llamaManager }, { hfDownloader }] = await Promise.all([
+  const [{ server, shutdown }, { llamaManager }, { hfDownloader }] = await Promise.all([
     import('../server/index.js'),
     import('../server/llamaManager.js'),
     import('../server/hfDownloader.js')
   ]);
 
+  const RESTART_EXIT_CODE = 75;
   let readyShown = false;
+  let hotkeysAttached = false;
+  let shuttingDownFromKey = false;
   let prevLlamaStatus = 'STOPPED';
   let prevLoaded = new Set();
   const prevDownloads = new Map();
+
+  function cleanupHotkeys() {
+    if (!hotkeysAttached) return;
+    hotkeysAttached = false;
+    process.stdin.off('data', onKeypress);
+    if (process.stdin.isTTY) {
+      try { process.stdin.setRawMode(false); } catch {}
+    }
+    process.stdin.pause();
+  }
+
+  async function onKeypress(chunk) {
+    if (shuttingDownFromKey) return;
+    if (chunk === '\u0003') {
+      shuttingDownFromKey = true;
+      cleanupHotkeys();
+      await shutdown();
+    } else if (chunk === '\u0015') {
+      shuttingDownFromKey = true;
+      cleanupHotkeys();
+      logEvent('正在更新重启', '检查前端构建并重启服务', warn);
+      await shutdown();
+      if (!process.exitCode) process.exitCode = RESTART_EXIT_CODE;
+    }
+  }
+
+  function attachHotkeys() {
+    if (!interactive || !process.stdin.isTTY || hotkeysAttached) return;
+    hotkeysAttached = true;
+    process.stdin.setEncoding('utf8');
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    process.stdin.on('data', onKeypress);
+  }
 
   function attachEventLogs() {
     llamaManager.on('status_change', state => {
@@ -133,11 +170,18 @@ try {
     row('耗时', `${seconds} 秒`);
     row('状态', good('● 运行中'));
     row('地址', styleText(['bold', 'underline', 'cyanBright'], url));
-    console.log(`\n  ${muted('保留此窗口运行服务，按')} Ctrl+C ${muted('停止')}`);
+    const hotkeyHint = process.stdin.isTTY && interactive
+      ? `按 Ctrl+U ${muted('更新重启，')}Ctrl+C ${muted('停止')}`
+      : `按 Ctrl+C ${muted('停止')}`;
+    console.log(`\n  ${muted('保留此窗口运行服务，')}${hotkeyHint}`);
     console.log(`  ${muted('──────────────────────────────────────────')}`);
     logEvent('控制台已启动', '', good);
     attachEventLogs();
-    server.once('close', () => logEvent('控制台已停止', '', muted));
+    attachHotkeys();
+    server.once('close', () => {
+      cleanupHotkeys();
+      logEvent('控制台已停止', '', muted);
+    });
   }
 
   if (server.listening) showReady();

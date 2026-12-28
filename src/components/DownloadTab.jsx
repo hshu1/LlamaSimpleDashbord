@@ -35,10 +35,70 @@ import {
   Layers,
   ChevronDown,
   Activity,
-  Gauge
+  Gauge,
+  Image as ImageIcon
 } from 'lucide-react';
 import { parseHfCommand } from '../utils/hfParser.js';
 import { formatDuration, formatTime } from '../utils/formatters.js';
+
+const BOOKMARK_CATEGORIES = [
+  { id: 'ALL', label: '全部' },
+  { id: 'chat', label: '主力模型' },
+  { id: 'embedding', label: '向量嵌入' },
+  { id: 'rerank', label: '精排重排' },
+  { id: 'mmproj', label: '图像投影' }
+];
+
+const CATEGORY_META = {
+  chat: { label: '主力模型', badgeClass: 'badge-primary' },
+  embedding: { label: '向量嵌入', badgeClass: 'badge-purple' },
+  rerank: { label: '精排重排', badgeClass: 'badge-amber' },
+  mmproj: { label: '图像投影', badgeClass: 'badge-emerald' }
+};
+
+function inferBookmarkCategoryClient(item = {}) {
+  if (item.category && CATEGORY_META[item.category]) return item.category;
+  const filename = String(item.filename || '');
+  const repoId = String(item.repoId || '');
+  const tagsText = Array.isArray(item.tags) ? item.tags.join(' ') : '';
+  const combined = `${filename} ${repoId} ${tagsText}`;
+  if (/mmproj/i.test(filename) || /\bmmproj\b/i.test(tagsText)) return 'mmproj';
+  if (/rerank/i.test(combined)) return 'rerank';
+  if (/embed|bge/i.test(combined)) return 'embedding';
+  return 'chat';
+}
+
+function isSubsequenceMatch(query, target) {
+  let qi = 0;
+  for (let ti = 0; ti < target.length && qi < query.length; ti++) {
+    if (target[ti] === query[qi]) qi++;
+  }
+  return qi === query.length;
+}
+
+function fuzzyMatchBookmark(bm, rawQuery) {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const cat = inferBookmarkCategoryClient(bm);
+  const catLabel = CATEGORY_META[cat]?.label || '';
+  const visionText = bm.supportsVision ? '支持图像 视觉 多模态 vl vision image' : '';
+  const mmprojText = cat === 'mmproj' ? '图像投影 视觉投影 多模态 mmproj vision' : '';
+  const haystack = [
+    bm.name || '',
+    bm.repoId || '',
+    bm.filename || '',
+    bm.description || '',
+    ...(Array.isArray(bm.tags) ? bm.tags : []),
+    cat,
+    catLabel,
+    bm.mmprojFilename || '',
+    visionText,
+    mmprojText
+  ].join(' ').toLowerCase();
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return tokens.every(token => haystack.includes(token) || isSubsequenceMatch(token, haystack));
+}
 
 const FIXED_MIRRORS = [
   {
@@ -96,6 +156,7 @@ export default function DownloadModal({
   // 本地模型管理状态
   const [localSearch, setLocalSearch] = useState('');
   const [localFilter, setLocalFilter] = useState('ALL'); // 'ALL' | 'VISIBLE' | 'HIDDEN' | 'BROKEN'
+  const [localCategoryFilter, setLocalCategoryFilter] = useState('ALL'); // ALL, chat, embedding, rerank, mmproj
   const [editingModel, setEditingModel] = useState(null);
   const [modelToDelete, setModelToDelete] = useState(null);
 
@@ -103,9 +164,15 @@ export default function DownloadModal({
   const [inputStr, setInputStr] = useState('');
   const [customName, setCustomName] = useState('');
   const [customDesc, setCustomDesc] = useState('');
-  
-  // 收藏夹筛选状态
+  const [customCategory, setCustomCategory] = useState('chat');
+  const [customSupportsVision, setCustomSupportsVision] = useState(false);
+
+  // 收藏夹筛选与编辑状态
   const [bookmarkFilter, setBookmarkFilter] = useState('ALL'); // ALL, DOWNLOADED, PENDING
+  const [bookmarkCategoryFilter, setBookmarkCategoryFilter] = useState('ALL'); // ALL, chat, embedding, rerank, mmproj
+  const [bookmarkVisionOnly, setBookmarkVisionOnly] = useState(false);
+  const [bookmarkSearch, setBookmarkSearch] = useState('');
+  const [editingBookmark, setEditingBookmark] = useState(null);
 
   // HuggingFace 下载镜像源与 Token
   const [selectedMirror, setSelectedMirror] = useState(config?.hfMirror || 'https://hf-mirror.com');
@@ -150,8 +217,18 @@ export default function DownloadModal({
   // 即时解析结果
   const parsed = parseHfCommand(inputStr);
 
+  useEffect(() => {
+    if (!parsed) return;
+    const guessedCat = inferBookmarkCategoryClient({ repoId: parsed.repoId, filename: parsed.filename });
+    setCustomCategory(guessedCat);
+    setCustomSupportsVision(
+      guessedCat === 'chat' && /(?:^|[-_./])(vl|vision|qwen3\.5)(?:$|[-_./])/i.test(`${parsed.repoId}/${parsed.filename}`)
+    );
+  }, [parsed?.repoId, parsed?.filename]);
+
   // 本地已下载文件名集合，用于判断收藏的模型是否已就绪
   const localFilenames = new Set(models.map(m => m.filename.toLowerCase()));
+  const localBasenames = new Set(models.map(m => m.filename.replace(/\\/g, '/').split('/').pop().toLowerCase()));
 
   // 活跃下载中任务数量
   const activeDownloadingCount = downloadJobs.filter(j => j.status === 'downloading').length;
@@ -335,13 +412,21 @@ export default function DownloadModal({
     }
 
     try {
+      const extraTags = [];
+      if (customCategory === 'mmproj') extraTags.push('mmproj', '视觉投影');
+      else if (customCategory === 'embedding') extraTags.push('Embedding');
+      else if (customCategory === 'rerank') extraTags.push('Rerank');
+      else if (customSupportsVision) extraTags.push('多模态');
+
       const bookmarkData = {
         name: customName.trim() || parsed.suggestedName,
         repoId: parsed.repoId,
         filename: parsed.filename,
         sourceUrl: inputStr.trim(),
         description: customDesc.trim() || '从 HuggingFace 导入的模型',
-        tags: ['GGUF', parsed.repoId.split('/')[0]],
+        tags: Array.from(new Set(['GGUF', parsed.repoId.split('/')[0], ...extraTags].filter(Boolean))),
+        category: customCategory,
+        supportsVision: customCategory === 'chat' && customSupportsVision,
         size: '未知'
       };
 
@@ -361,8 +446,30 @@ export default function DownloadModal({
       setInputStr('');
       setCustomName('');
       setCustomDesc('');
+      setCustomCategory('chat');
+      setCustomSupportsVision(false);
     } catch (e) {
       addToast?.({ type: 'error', title: '操作失败', message: e.message });
+    }
+  };
+
+  const handleSaveEditedBookmark = async (e) => {
+    e.preventDefault();
+    if (!editingBookmark) return;
+    try {
+      const cat = editingBookmark.category || 'chat';
+      await onSaveBookmark({
+        ...editingBookmark,
+        name: (editingBookmark.name || '').trim() || editingBookmark.filename,
+        description: (editingBookmark.description || '').trim(),
+        category: cat,
+        supportsVision: cat === 'chat' && Boolean(editingBookmark.supportsVision),
+        mmprojFilename: cat === 'chat' ? (editingBookmark.mmprojFilename || '').trim() : ''
+      });
+      setEditingBookmark(null);
+      addToast?.({ type: 'success', title: '已更新收藏', message: '模型分类与信息已保存' });
+    } catch (err) {
+      addToast?.({ type: 'error', title: '保存失败', message: err.message });
     }
   };
 
@@ -399,33 +506,76 @@ export default function DownloadModal({
     }
   };
 
+  // 推断本地模型分类（与收藏库保持一致：chat / embedding / rerank / mmproj）
+  const inferLocalModelCategory = (m) => {
+    if (m?.isMmprojModel || m?.ggufMeta?.architecture === 'clip' || /mmproj/i.test(m?.filename || '')) return 'mmproj';
+    if (m?.isRerankModel || m?.launchParams?.reranking || /rerank/i.test(m?.filename || '')) return 'rerank';
+    if (m?.isEmbeddingModel || m?.launchParams?.embeddings || /embed|bge/i.test(m?.filename || '')) return 'embedding';
+    return 'chat';
+  };
+
+  const normalizedLocalModels = useMemo(() => models.map(m => ({
+    ...m,
+    category: inferLocalModelCategory(m)
+  })), [models]);
+
+  const localCategoryCounts = useMemo(() => {
+    const counts = { ALL: normalizedLocalModels.length, chat: 0, embedding: 0, rerank: 0, mmproj: 0 };
+    for (const m of normalizedLocalModels) {
+      if (counts[m.category] !== undefined) counts[m.category]++;
+    }
+    return counts;
+  }, [normalizedLocalModels]);
+
   // 过滤本地模型
-  const filteredLocalModels = models.filter((m) => {
+  const filteredLocalModels = normalizedLocalModels.filter((m) => {
     if (localFilter === 'VISIBLE' && m.isHidden) return false;
     if (localFilter === 'HIDDEN' && !m.isHidden) return false;
     if (localFilter === 'BROKEN' && !m.isBroken) return false;
+    if (localCategoryFilter !== 'ALL' && m.category !== localCategoryFilter) return false;
 
     if (localSearch) {
       const q = localSearch.toLowerCase();
       const matchFilename = m.filename.toLowerCase().includes(q);
-      const matchCustom = (m.customName || '').toLowerCase().includes(q);
+      const matchCustom = (m.customName || '').toLowerCase().includes(q) || (m.defaultName || '').toLowerCase().includes(q);
       const matchQuant = (m.quant || '').toLowerCase().includes(q);
       const matchFamily = (m.family || '').toLowerCase().includes(q);
-      if (!matchFilename && !modelAlias(m).toLowerCase().includes(q) && !matchCustom && !matchQuant && !matchFamily) return false;
+      const matchCat = (CATEGORY_META[m.category]?.label || '').toLowerCase().includes(q);
+      if (!matchFilename && !modelAlias(m).toLowerCase().includes(q) && !matchCustom && !matchQuant && !matchFamily && !matchCat) return false;
     }
     return true;
   });
 
-  // 过滤收藏夹
-  const filteredBookmarks = bookmarks.filter((bm) => {
-    const isDownloaded = localFilenames.has(bm.filename.toLowerCase());
-    if (bookmarkFilter === 'DOWNLOADED') return isDownloaded;
-    if (bookmarkFilter === 'PENDING') return !isDownloaded;
+  // 过滤收藏夹（分类 + 支持图像 + 下载状态 + 模糊搜索）
+  const normalizedBookmarks = useMemo(() => bookmarks.map(bm => ({
+    ...bm,
+    category: inferBookmarkCategoryClient(bm),
+    supportsVision: inferBookmarkCategoryClient(bm) === 'chat' && Boolean(bm.supportsVision)
+  })), [bookmarks]);
+
+  const bookmarkCategoryCounts = useMemo(() => {
+    const counts = { ALL: normalizedBookmarks.length, chat: 0, embedding: 0, rerank: 0, mmproj: 0, vision: 0 };
+    for (const bm of normalizedBookmarks) {
+      if (counts[bm.category] !== undefined) counts[bm.category]++;
+      if (bm.supportsVision) counts.vision++;
+    }
+    return counts;
+  }, [normalizedBookmarks]);
+
+  const filteredBookmarks = normalizedBookmarks.filter((bm) => {
+    const isDownloaded = localFilenames.has(bm.filename.toLowerCase()) || localBasenames.has(bm.filename.toLowerCase());
+    if (bookmarkFilter === 'DOWNLOADED' && !isDownloaded) return false;
+    if (bookmarkFilter === 'PENDING' && isDownloaded) return false;
+    if (bookmarkCategoryFilter !== 'ALL' && bm.category !== bookmarkCategoryFilter) return false;
+    if (bookmarkVisionOnly && !bm.supportsVision) return false;
+    if (bookmarkSearch.trim() && !fuzzyMatchBookmark(bm, bookmarkSearch)) return false;
     return true;
   });
 
-  const downloadedBookmarksCount = bookmarks.filter(bm => localFilenames.has(bm.filename.toLowerCase())).length;
-  const pendingBookmarksCount = bookmarks.length - downloadedBookmarksCount;
+  const downloadedBookmarksCount = normalizedBookmarks.filter(bm =>
+    localFilenames.has(bm.filename.toLowerCase()) || localBasenames.has(bm.filename.toLowerCase())
+  ).length;
+  const pendingBookmarksCount = normalizedBookmarks.length - downloadedBookmarksCount;
 
   // 迅雷风格下载队列指标统计
   const downloadingCount = downloadJobs.filter(j => j.status === 'downloading').length;
@@ -480,12 +630,12 @@ export default function DownloadModal({
       alignItems: 'center',
       padding: '20px'
     }}>
-      {/* 严格固定尺寸的模态框外框 */}
+      {/* 严格固定尺寸的模态框外框（整体扩大 20%: 1060x710） */}
       <div className="glass-panel" style={{
-        width: '880px',
+        width: '1060px',
         maxWidth: '95vw',
-        height: '590px',
-        maxHeight: '90vh',
+        height: '710px',
+        maxHeight: '92vh',
         position: 'relative',
         display: 'flex',
         flexDirection: 'column',
@@ -1060,6 +1210,54 @@ export default function DownloadModal({
                       </div>
                     </div>
 
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'end' }}>
+                      <div>
+                        <label className="input-label" style={{ fontSize: '11.5px' }}>模型分类:</label>
+                        <select
+                          value={customCategory}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setCustomCategory(next);
+                            if (next !== 'chat') setCustomSupportsVision(false);
+                          }}
+                          className="input-select"
+                          style={{ fontSize: '12px', padding: '6px 8px' }}
+                        >
+                          <option value="chat">主力模型（对话 / 推理）</option>
+                          <option value="embedding">向量嵌入（Embedding）</option>
+                          <option value="rerank">精排重排（Rerank）</option>
+                          <option value="mmproj">图像投影模型（mmproj）</option>
+                        </select>
+                      </div>
+
+                      <div style={{ paddingBottom: '6px' }}>
+                        {customCategory === 'chat' ? (
+                          <label style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            fontSize: '12px',
+                            color: 'var(--text-main)',
+                            cursor: 'pointer',
+                            userSelect: 'none'
+                          }}>
+                            <input
+                              type="checkbox"
+                              checked={customSupportsVision}
+                              onChange={(e) => setCustomSupportsVision(e.target.checked)}
+                              style={{ width: '15px', height: '15px', accentColor: 'var(--primary)' }}
+                            />
+                            <ImageIcon size={13} style={{ color: 'var(--c-llama-sky)' }} />
+                            <span>支持图像输入（多模态 VL）</span>
+                          </label>
+                        ) : (
+                          <span style={{ fontSize: '11px', color: 'var(--text-dim)' }}>
+                            {customCategory === 'mmproj' ? '视觉投影附件，供主力多模态模型挂载使用' : '专用 RAG 检索能力模型'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
                     {/* 操作按钮组 */}
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
                       <button
@@ -1104,58 +1302,167 @@ export default function DownloadModal({
             {/* 2. 模型收藏库面板 */}
             {activeTab === 'bookmarks' && (
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                {/* 顶部控制栏 */}
+                {/* 顶部控制栏：标题 + 搜索框 + 本地状态 */}
                 <div style={{
-                  padding: '12px 20px',
+                  padding: '12px 20px 10px',
                   borderBottom: '1px solid var(--border-color)',
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
+                  flexDirection: 'column',
                   gap: '10px'
                 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>
-                      推荐与收藏模型 ({bookmarks.length})
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={handleResetDefaultBookmarks}
-                      className="btn btn-ghost"
-                      style={{
-                        padding: '2px 8px',
-                        fontSize: '11.5px',
-                        color: 'var(--text-muted)'
-                      }}
-                      title="重置为出厂默认的推荐模型清单 (bookmarks.default.json)"
-                    >
-                      <RotateCcw size={12} />
-                      恢复默认推荐
-                    </button>
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>
+                        推荐与收藏模型 ({filteredBookmarks.length}/{bookmarks.length})
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={handleResetDefaultBookmarks}
+                        className="btn btn-ghost"
+                        style={{
+                          padding: '2px 8px',
+                          fontSize: '11.5px',
+                          color: 'var(--text-muted)'
+                        }}
+                        title="重置为出厂默认的推荐模型清单 (bookmarks.default.json)"
+                      >
+                        <RotateCcw size={12} />
+                        恢复默认推荐
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {/* 模糊搜索框 */}
+                      <div style={{ position: 'relative', width: '230px' }}>
+                        <Search
+                          size={13}
+                          style={{
+                            position: 'absolute',
+                            left: '9px',
+                            top: '50%',
+                            transform: 'translateY(-50%)',
+                            color: 'var(--text-dim)',
+                            pointerEvents: 'none'
+                          }}
+                        />
+                        <input
+                          type="text"
+                          value={bookmarkSearch}
+                          onChange={(e) => setBookmarkSearch(e.target.value)}
+                          placeholder="模糊搜索名称/仓库/标签/视觉..."
+                          className="input-text"
+                          style={{
+                            fontSize: '11.5px',
+                            padding: '4px 24px 4px 27px',
+                            width: '100%'
+                          }}
+                        />
+                        {bookmarkSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setBookmarkSearch('')}
+                            style={{
+                              position: 'absolute',
+                              right: '6px',
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              background: 'none',
+                              border: 'none',
+                              cursor: 'pointer',
+                              color: 'var(--text-dim)',
+                              padding: '2px',
+                              display: 'flex'
+                            }}
+                            title="清空搜索"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 本地状态筛选 */}
+                      <div style={{ display: 'flex', gap: '4px' }}>
+                        <button
+                          onClick={() => setBookmarkFilter('ALL')}
+                          className={`btn ${bookmarkFilter === 'ALL' ? 'btn-primary' : 'btn-ghost'}`}
+                          style={{ padding: '3px 9px', fontSize: '11.5px' }}
+                        >
+                          全部 ({bookmarks.length})
+                        </button>
+                        <button
+                          onClick={() => setBookmarkFilter('DOWNLOADED')}
+                          className={`btn ${bookmarkFilter === 'DOWNLOADED' ? 'btn-primary' : 'btn-ghost'}`}
+                          style={{ padding: '3px 9px', fontSize: '11.5px' }}
+                        >
+                          已在本地 ✅ ({downloadedBookmarksCount})
+                        </button>
+                        <button
+                          onClick={() => setBookmarkFilter('PENDING')}
+                          className={`btn ${bookmarkFilter === 'PENDING' ? 'btn-primary' : 'btn-ghost'}`}
+                          style={{ padding: '3px 9px', fontSize: '11.5px' }}
+                        >
+                          未下载 ⬇️ ({pendingBookmarksCount})
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* 状态筛选按钮 */}
-                  <div style={{ display: 'flex', gap: '4px' }}>
+                  {/* 平铺分类筛选栏（无二级折叠） */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {BOOKMARK_CATEGORIES.map((cat) => {
+                      const active = bookmarkCategoryFilter === cat.id;
+                      const count = bookmarkCategoryCounts[cat.id] ?? 0;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => {
+                            setBookmarkCategoryFilter(cat.id);
+                            if (cat.id !== 'ALL' && cat.id !== 'chat') {
+                              setBookmarkVisionOnly(false);
+                            }
+                          }}
+                          className={`btn ${active ? 'btn-primary' : 'btn-secondary'}`}
+                          style={{
+                            padding: '3px 10px',
+                            fontSize: '11.5px',
+                            borderRadius: '999px'
+                          }}
+                        >
+                          {cat.label} ({count})
+                        </button>
+                      );
+                    })}
+
+                    <span style={{ width: '1px', height: '16px', background: 'var(--border-color)', margin: '0 2px' }} />
+
+                    {/* 平铺视觉能力筛选开关 */}
                     <button
-                      onClick={() => setBookmarkFilter('ALL')}
-                      className={`btn ${bookmarkFilter === 'ALL' ? 'btn-primary' : 'btn-ghost'}`}
-                      style={{ padding: '3px 10px', fontSize: '11.5px' }}
+                      type="button"
+                      onClick={() => {
+                        const next = !bookmarkVisionOnly;
+                        setBookmarkVisionOnly(next);
+                        if (next && bookmarkCategoryFilter !== 'ALL' && bookmarkCategoryFilter !== 'chat') {
+                          setBookmarkCategoryFilter('chat');
+                        }
+                      }}
+                      className={`btn ${bookmarkVisionOnly ? 'btn-primary' : 'btn-ghost'}`}
+                      style={{
+                        padding: '3px 10px',
+                        fontSize: '11.5px',
+                        borderRadius: '999px',
+                        border: bookmarkVisionOnly ? '1px solid var(--primary)' : '1px dashed var(--border-color)'
+                      }}
+                      title="仅显示支持图像输入的多模态主力模型"
                     >
-                      全部 ({bookmarks.length})
-                    </button>
-                    <button
-                      onClick={() => setBookmarkFilter('DOWNLOADED')}
-                      className={`btn ${bookmarkFilter === 'DOWNLOADED' ? 'btn-primary' : 'btn-ghost'}`}
-                      style={{ padding: '3px 10px', fontSize: '11.5px' }}
-                    >
-                      已在本地 ✅ ({downloadedBookmarksCount})
-                    </button>
-                    <button
-                      onClick={() => setBookmarkFilter('PENDING')}
-                      className={`btn ${bookmarkFilter === 'PENDING' ? 'btn-primary' : 'btn-ghost'}`}
-                      style={{ padding: '3px 10px', fontSize: '11.5px' }}
-                    >
-                      未下载 ⬇️ ({pendingBookmarksCount})
+                      <ImageIcon size={12} />
+                      仅看支持图像 ({bookmarkCategoryCounts.vision})
                     </button>
                   </div>
                 </div>
@@ -1166,23 +1473,30 @@ export default function DownloadModal({
                   overflowY: 'auto',
                   padding: '16px 20px',
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
                   gap: '12px',
                   alignContent: 'start'
                 }}>
                   {filteredBookmarks.length === 0 ? (
                     <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '40px 20px', color: 'var(--text-muted)' }}>
                       <Bookmark size={32} style={{ opacity: 0.2, margin: '0 auto 8px' }} />
-                      <p style={{ fontSize: '13px' }}>当前筛选下暂无模型</p>
+                      <p style={{ fontSize: '13px' }}>当前筛选或搜索条件下暂无模型</p>
                     </div>
                   ) : (
                     filteredBookmarks.map((bm) => {
-                      const isDownloaded = localFilenames.has(bm.filename.toLowerCase());
+                      const isDownloaded = localFilenames.has(bm.filename.toLowerCase()) || localBasenames.has(bm.filename.toLowerCase());
+                      const catMeta = CATEGORY_META[bm.category] || CATEGORY_META.chat;
+                      const isMmproj = bm.category === 'mmproj';
+                      const companionReady = Boolean(
+                        bm.mmprojFilename &&
+                        (localFilenames.has(bm.mmprojFilename.toLowerCase()) || localBasenames.has(bm.mmprojFilename.toLowerCase()))
+                      );
+
                       return (
                         <div
                           key={bm.id}
                           style={{
-                            padding: '14px',
+                            padding: '13px',
                             borderRadius: '8px',
                             background: 'var(--bg-input)',
                             border: '1px solid var(--border-color)',
@@ -1193,26 +1507,36 @@ export default function DownloadModal({
                           }}
                         >
                           <div>
-                            {/* 标签与状态 */}
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                            {/* 分类、视觉能力、标签与状态 */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', marginBottom: '6px' }}>
                               <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                                {(bm.tags || []).slice(0, 2).map((t, idx) => (
-                                  <span key={idx} className="badge badge-neutral" style={{ fontSize: '10px' }}>{t}</span>
-                                ))}
+                                <span className={`badge ${catMeta.badgeClass}`} style={{ fontSize: '10px' }}>
+                                  {catMeta.label}
+                                </span>
+                                {bm.supportsVision && (
+                                  <span
+                                    className="badge badge-emerald"
+                                    style={{ fontSize: '10px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                                    title="该主力模型支持图像输入，可配合视觉投影文件 (mmproj) 识图"
+                                  >
+                                    <ImageIcon size={10} />
+                                    支持图像
+                                  </span>
+                                )}
                                 {bm.size && bm.size !== '未知' && (
-                                  <span className="badge badge-primary" style={{ fontSize: '10px' }}>{bm.size}</span>
+                                  <span className="badge badge-neutral" style={{ fontSize: '10px' }}>{bm.size}</span>
                                 )}
                               </div>
 
                               {isDownloaded ? (
-                                <span className="badge badge-emerald" style={{ fontSize: '10px' }}>已就绪</span>
+                                <span className="badge badge-emerald" style={{ fontSize: '10px', flexShrink: 0 }}>已就绪</span>
                               ) : (
-                                <span className="badge badge-amber" style={{ fontSize: '10px' }}>未下载</span>
+                                <span className="badge badge-amber" style={{ fontSize: '10px', flexShrink: 0 }}>未下载</span>
                               )}
                             </div>
 
                             {/* 模型名称与描述 */}
-                            <h4 style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '3px' }}>
+                            <h4 style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '3px', wordBreak: 'break-word' }}>
                               {bm.name}
                             </h4>
                             <p style={{
@@ -1230,7 +1554,7 @@ export default function DownloadModal({
 
                             {/* 仓库与文件名 */}
                             <div style={{
-                              fontSize: '11px',
+                              fontSize: '10.5px',
                               fontFamily: 'var(--font-mono)',
                               background: 'var(--bg-subtle)',
                               padding: '6px 8px',
@@ -1240,6 +1564,13 @@ export default function DownloadModal({
                             }}>
                               <div>Repo: <span style={{ color: 'var(--c-llama-sky)' }}>{bm.repoId}</span></div>
                               <div style={{ marginTop: '2px' }}>File: <span style={{ color: '#a855f7' }}>{bm.filename}</span></div>
+                              {bm.supportsVision && bm.mmprojFilename && (
+                                <div style={{ marginTop: '3px', fontFamily: 'inherit', color: companionReady ? 'var(--c-emerald)' : 'var(--text-dim)' }}>
+                                  {companionReady
+                                    ? `✅ 配套投影 ${bm.mmprojFilename} 已在本地`
+                                    : `🖼️ 推荐配套投影: ${bm.mmprojFilename}`}
+                                </div>
+                              )}
                             </div>
                           </div>
 
@@ -1251,7 +1582,7 @@ export default function DownloadModal({
                             paddingTop: '8px',
                             borderTop: '1px solid var(--border-subtle)'
                           }}>
-                            <div style={{ display: 'flex', gap: '4px' }}>
+                            <div style={{ display: 'flex', gap: '3px' }}>
                               <button
                                 onClick={() => handleCopyCommand(bm)}
                                 className="btn btn-ghost"
@@ -1259,6 +1590,14 @@ export default function DownloadModal({
                                 title="复制下载指令"
                               >
                                 <Copy size={12} />
+                              </button>
+                              <button
+                                onClick={() => setEditingBookmark({ ...bm })}
+                                className="btn btn-ghost"
+                                style={{ padding: '4px 6px', fontSize: '11px', color: 'var(--c-llama-sky)' }}
+                                title="编辑分类、图像支持与备注"
+                              >
+                                <Pencil size={12} />
                               </button>
                               <button
                                 onClick={() => onDeleteBookmark(bm.id)}
@@ -1271,14 +1610,25 @@ export default function DownloadModal({
                             </div>
 
                             {isDownloaded ? (
-                              <button
-                                onClick={() => onStartModel(bm.filename)}
-                                className="btn btn-success"
-                                style={{ padding: '3px 10px', fontSize: '11.5px' }}
-                              >
-                                <Play size={12} />
-                                启动服务
-                              </button>
+                              isMmproj ? (
+                                <span
+                                  className="badge badge-emerald"
+                                  style={{ padding: '3px 8px', fontSize: '11px' }}
+                                  title="视觉投影文件无法单独启动，请在主界面主力模型的启动参数中选择挂载 --mmproj"
+                                >
+                                  <ImageIcon size={11} />
+                                  视觉附件已就绪
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => onStartModel(bm.filename)}
+                                  className="btn btn-success"
+                                  style={{ padding: '3px 10px', fontSize: '11.5px' }}
+                                >
+                                  <Play size={12} />
+                                  启动服务
+                                </button>
+                              )
                             ) : (
                               <button
                                 onClick={() => handleDownloadBookmark(bm)}
@@ -1306,78 +1656,107 @@ export default function DownloadModal({
                   padding: '12px 18px',
                   borderBottom: '1px solid var(--border-color)',
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
+                  flexDirection: 'column',
                   gap: '8px'
                 }}>
-                  {/* 搜索框 */}
-                  <div style={{ position: 'relative', width: '220px' }}>
-                    <input
-                      type="text"
-                      placeholder="搜索名称、API 别名、量化…"
-                      value={localSearch}
-                      onChange={(e) => setLocalSearch(e.target.value)}
-                      className="input-text"
-                      style={{ fontSize: '12px', padding: '5px 8px 5px 28px' }}
-                    />
-                    <Search size={13} style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
-                  </div>
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '8px'
+                  }}>
+                    {/* 搜索框 */}
+                    <div style={{ position: 'relative', width: '220px' }}>
+                      <input
+                        type="text"
+                        placeholder="搜索名称、API 别名、量化…"
+                        value={localSearch}
+                        onChange={(e) => setLocalSearch(e.target.value)}
+                        className="input-text"
+                        style={{ fontSize: '12px', padding: '5px 8px 5px 28px' }}
+                      />
+                      <Search size={13} style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
+                    </div>
 
-                  {/* 状态筛选胶囊 */}
-                  <div style={{ display: 'flex', gap: '3px' }}>
-                    <button
-                      onClick={() => setLocalFilter('ALL')}
-                      className={`btn ${localFilter === 'ALL' ? 'btn-primary' : 'btn-ghost'}`}
-                      style={{ padding: '3px 8px', fontSize: '11px' }}
-                    >
-                      全部 ({models.length})
-                    </button>
-                    <button
-                      onClick={() => setLocalFilter('VISIBLE')}
-                      className={`btn ${localFilter === 'VISIBLE' ? 'btn-primary' : 'btn-ghost'}`}
-                      style={{ padding: '3px 8px', fontSize: '11px' }}
-                    >
-                      显示中 ({visibleModelsCount})
-                    </button>
-                    <button
-                      onClick={() => setLocalFilter('HIDDEN')}
-                      className={`btn ${localFilter === 'HIDDEN' ? 'btn-primary' : 'btn-ghost'}`}
-                      style={{ padding: '3px 8px', fontSize: '11px' }}
-                    >
-                      已隐藏 ({hiddenModelsCount})
-                    </button>
-                    {brokenModelsCount > 0 && (
+                    {/* 状态筛选胶囊 */}
+                    <div style={{ display: 'flex', gap: '3px' }}>
                       <button
-                        onClick={() => setLocalFilter('BROKEN')}
-                        className={`btn ${localFilter === 'BROKEN' ? 'btn-danger' : 'btn-ghost'}`}
+                        onClick={() => setLocalFilter('ALL')}
+                        className={`btn ${localFilter === 'ALL' ? 'btn-primary' : 'btn-ghost'}`}
                         style={{ padding: '3px 8px', fontSize: '11px' }}
                       >
-                        已失效 ({brokenModelsCount})
+                        全部 ({models.length})
                       </button>
-                    )}
+                      <button
+                        onClick={() => setLocalFilter('VISIBLE')}
+                        className={`btn ${localFilter === 'VISIBLE' ? 'btn-primary' : 'btn-ghost'}`}
+                        style={{ padding: '3px 8px', fontSize: '11px' }}
+                      >
+                        显示中 ({visibleModelsCount})
+                      </button>
+                      <button
+                        onClick={() => setLocalFilter('HIDDEN')}
+                        className={`btn ${localFilter === 'HIDDEN' ? 'btn-primary' : 'btn-ghost'}`}
+                        style={{ padding: '3px 8px', fontSize: '11px' }}
+                      >
+                        已隐藏 ({hiddenModelsCount})
+                      </button>
+                      {brokenModelsCount > 0 && (
+                        <button
+                          onClick={() => setLocalFilter('BROKEN')}
+                          className={`btn ${localFilter === 'BROKEN' ? 'btn-danger' : 'btn-ghost'}`}
+                          style={{ padding: '3px 8px', fontSize: '11px' }}
+                        >
+                          已失效 ({brokenModelsCount})
+                        </button>
+                      )}
+                    </div>
+
+                    {/* 操作快捷按钮 */}
+                    <div style={{ display: 'flex', gap: '4px' }}>
+                      <button
+                        onClick={() => onOpenFolder?.(config?.modelsPath)}
+                        className="btn btn-ghost"
+                        style={{ padding: '3px 8px', fontSize: '11.5px' }}
+                        title="在资源管理器中打开模型存储目录"
+                      >
+                        <FolderOpen size={13} />
+                        打开目录
+                      </button>
+                      <button
+                        onClick={() => onRefreshModels?.()}
+                        className="btn btn-ghost"
+                        style={{ padding: '3px 8px', fontSize: '11.5px' }}
+                        title="重新扫描并刷新本地模型"
+                      >
+                        <RefreshCw size={13} />
+                        刷新
+                      </button>
+                    </div>
                   </div>
 
-                  {/* 操作快捷按钮 */}
-                  <div style={{ display: 'flex', gap: '4px' }}>
-                    <button
-                      onClick={() => onOpenFolder?.(config?.modelsPath)}
-                      className="btn btn-ghost"
-                      style={{ padding: '3px 8px', fontSize: '11.5px' }}
-                      title="在资源管理器中打开模型存储目录"
-                    >
-                      <FolderOpen size={13} />
-                      打开目录
-                    </button>
-                    <button
-                      onClick={() => onRefreshModels?.()}
-                      className="btn btn-ghost"
-                      style={{ padding: '3px 8px', fontSize: '11.5px' }}
-                      title="重新扫描并刷新本地模型"
-                    >
-                      <RefreshCw size={13} />
-                      刷新
-                    </button>
+                  {/* 分类筛选栏（与模型收藏夹一致：主力模型 / 向量嵌入 / 精排重排 / 图像投影） */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {BOOKMARK_CATEGORIES.map((cat) => {
+                      const active = localCategoryFilter === cat.id;
+                      const count = localCategoryCounts[cat.id] ?? 0;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setLocalCategoryFilter(cat.id)}
+                          className={`btn ${active ? 'btn-primary' : 'btn-secondary'}`}
+                          style={{
+                            padding: '3px 10px',
+                            fontSize: '11.5px',
+                            borderRadius: '999px'
+                          }}
+                        >
+                          {cat.label} ({count})
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1395,7 +1774,7 @@ export default function DownloadModal({
                     <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '40px 20px', color: 'var(--text-muted)' }}>
                       <HardDrive size={32} style={{ opacity: 0.2, margin: '0 auto 8px' }} />
                       <p style={{ fontSize: '13px' }}>
-                        {localSearch || localFilter !== 'ALL' ? '未找到符合条件的本地模型' : '本地模型库暂无 GGUF 模型'}
+                        {localSearch || localFilter !== 'ALL' || localCategoryFilter !== 'ALL' ? '未找到符合条件的本地模型' : '本地模型库暂无 GGUF 模型'}
                       </p>
                     </div>
                   ) : (
@@ -1424,9 +1803,17 @@ export default function DownloadModal({
                             {/* 头部架构、量化与状态徽标 */}
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
                               <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                                <span className="badge badge-primary" style={{ fontSize: '10px' }}>{m.family}</span>
+                                <span className={`badge ${CATEGORY_META[m.category]?.badgeClass || 'badge-primary'}`} style={{ fontSize: '10px' }}>
+                                  {CATEGORY_META[m.category]?.label || '主力模型'}
+                                </span>
+                                {m.category === 'chat' && (m.supportsVision || m.launchParams?.mmproj) && (
+                                  <span className="badge badge-emerald" style={{ fontSize: '10px', display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                                    <ImageIcon size={10} /> 支持图像
+                                  </span>
+                                )}
+                                {m.family && <span className="badge badge-neutral" style={{ fontSize: '10px' }}>{m.family}</span>}
                                 {m.params && <span className="badge badge-neutral" style={{ fontSize: '10px' }}>{m.params}</span>}
-                                <span className="badge badge-emerald" style={{ fontSize: '10px' }}>{m.quant}</span>
+                                <span className="badge badge-neutral" style={{ fontSize: '10px' }}>{m.quant}</span>
                               </div>
 
                               <div style={{ display: 'flex', gap: '4px' }}>
@@ -1457,9 +1844,9 @@ export default function DownloadModal({
                               wordBreak: 'break-all',
                               marginBottom: '6px'
                             }}>
-                              {m.customName || m.filename}
+                              {m.customName || m.defaultName || m.filename}
                             </h4>
-                            {m.customName && <div style={{ fontSize: 11, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{m.filename}</div>}
+                            {(m.customName || m.defaultName) && <div style={{ fontSize: 11, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{m.filename}</div>}
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '4px 0 8px', fontSize: 11 }}>
                               <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>API</span>
                               <button className="btn btn-ghost" title={`复制当前 API 别名 ${current || alias}`}
@@ -1566,18 +1953,29 @@ export default function DownloadModal({
                               </button>
                             </div>
 
-                            {/* 启动服务 */}
-                            <button
-                              type="button"
-                              onClick={() => onStartModel?.(m.filename)}
-                              disabled={isBroken}
-                              className="btn btn-success"
-                              style={{ padding: '2px 8px', fontSize: '11px' }}
-                              title={isBroken ? '已标记为失效模型' : '立即载入并启动'}
-                            >
-                              <Play size={11} />
-                              启动
-                            </button>
+                            {/* 启动服务（视觉投影文件仅作挂载附件，不可单独启动） */}
+                            {(m.isMmprojModel || m.ggufMeta?.architecture === 'clip' || /mmproj/i.test(m.filename || '')) ? (
+                              <span
+                                className="badge badge-emerald"
+                                style={{ padding: '2px 8px', fontSize: '10.5px' }}
+                                title="视觉投影附件，请在主界面主力模型启动参数中挂载 --mmproj"
+                              >
+                                <ImageIcon size={10} />
+                                视觉附件
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onStartModel?.(m.filename)}
+                                disabled={isBroken}
+                                className="btn btn-success"
+                                style={{ padding: '2px 8px', fontSize: '11px' }}
+                                title={isBroken ? '已标记为失效模型' : '立即载入并启动'}
+                              >
+                                <Play size={11} />
+                                启动
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -2026,6 +2424,135 @@ export default function DownloadModal({
         {isOpen && editingModel && <RenameModelDialog model={editingModel} models={models}
           current={runningAlias(serverStatus, editingModel.filename)}
           onSave={onUpdateModelMeta} onClose={() => setEditingModel(null)} />}
+
+        {/* 编辑收藏分类与视觉属性模态框 */}
+        {editingBookmark && (
+          <div style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0,0,0,0.65)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1100
+          }}>
+            <form
+              onSubmit={handleSaveEditedBookmark}
+              className="glass-panel"
+              style={{
+                width: '460px',
+                maxWidth: '92vw',
+                padding: '20px 22px',
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-color)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>
+                  编辑收藏模型信息
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingBookmark(null)}
+                  className="btn btn-ghost"
+                  style={{ padding: '4px' }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div>
+                <label className="input-label" style={{ fontSize: '11.5px' }}>展示名称:</label>
+                <input
+                  type="text"
+                  value={editingBookmark.name || ''}
+                  onChange={(e) => setEditingBookmark({ ...editingBookmark, name: e.target.value })}
+                  className="input-text"
+                  style={{ fontSize: '12px', padding: '6px 8px' }}
+                />
+              </div>
+
+              <div>
+                <label className="input-label" style={{ fontSize: '11.5px' }}>模型分类:</label>
+                <select
+                  value={editingBookmark.category || 'chat'}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setEditingBookmark({
+                      ...editingBookmark,
+                      category: nextCat,
+                      supportsVision: nextCat === 'chat' ? editingBookmark.supportsVision : false,
+                      mmprojFilename: nextCat === 'chat' ? editingBookmark.mmprojFilename : ''
+                    });
+                  }}
+                  className="input-select"
+                  style={{ fontSize: '12px', padding: '6px 8px' }}
+                >
+                  <option value="chat">主力模型（对话 / 推理）</option>
+                  <option value="embedding">向量嵌入（Embedding）</option>
+                  <option value="rerank">精排重排（Rerank）</option>
+                  <option value="mmproj">图像投影模型（mmproj）</option>
+                </select>
+              </div>
+
+              {(editingBookmark.category || 'chat') === 'chat' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px', borderRadius: '6px', background: 'var(--bg-subtle)' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', color: 'var(--text-main)' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingBookmark.supportsVision)}
+                      onChange={(e) => setEditingBookmark({ ...editingBookmark, supportsVision: e.target.checked })}
+                      style={{ width: '15px', height: '15px', accentColor: 'var(--primary)' }}
+                    />
+                    <ImageIcon size={13} style={{ color: 'var(--c-llama-sky)' }} />
+                    <span>支持图像输入（多模态 VL）</span>
+                  </label>
+                  {editingBookmark.supportsVision && (
+                    <div>
+                      <label className="input-label" style={{ fontSize: '11px' }}>推荐配套投影文件名 (选填，如 mmproj-F16.gguf):</label>
+                      <input
+                        type="text"
+                        value={editingBookmark.mmprojFilename || ''}
+                        onChange={(e) => setEditingBookmark({ ...editingBookmark, mmprojFilename: e.target.value })}
+                        placeholder="mmproj-F16.gguf"
+                        className="input-text"
+                        style={{ fontSize: '11.5px', padding: '5px 8px', fontFamily: 'var(--font-mono)' }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="input-label" style={{ fontSize: '11.5px' }}>描述备注:</label>
+                <textarea
+                  rows={2}
+                  value={editingBookmark.description || ''}
+                  onChange={(e) => setEditingBookmark({ ...editingBookmark, description: e.target.value })}
+                  className="input-text"
+                  style={{ fontSize: '12px', padding: '6px 8px', resize: 'vertical' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                <button type="button" onClick={() => setEditingBookmark(null)} className="btn btn-secondary" style={{ fontSize: '12px' }}>
+                  取消
+                </button>
+                <button type="submit" className="btn btn-primary" style={{ fontSize: '12px' }}>
+                  <Save size={13} />
+                  保存修改
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
 
         {/* 删除确认模态框 */}
         {modelToDelete && (

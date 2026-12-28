@@ -7,30 +7,115 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { inspectHardware, cudaRuntime } from './hardware.js';
-import { selectCudaVersion, extractWinCudaAssets } from './cudaAssets.js';
+import { selectCudaVersion, extractWinCudaAssets, compareVersions } from './cudaAssets.js';
 import { findFileInDir } from './configManager.js';
 
 const run = promisify(execFile);
 const repo = 'ggml-org/llama.cpp';
-const runtimeDir = portableRoot ? path.join(portableRoot, 'llamacpp_cuda') : fileURLToPath(new URL('../bin/llama-runtime/', import.meta.url));
+export const defaultRuntimeDir = portableRoot
+  ? path.join(portableRoot, 'llamacpp_cuda')
+  : fileURLToPath(new URL('../bin/llama-runtime/', import.meta.url));
+const runtimeDir = defaultRuntimeDir;
 const exeName = 'llama-server.exe';
 
-export function selectWindowsBuild(releases, arch, driver) {
+export function extractBuildTag(versionText, executablePath = '') {
+  if (typeof versionText === 'string') {
+    const buildMatch = versionText.match(/\bbuild\s+(\d+)\b/i);
+    if (buildMatch) return 'b' + buildMatch[1];
+    const leadMatch = versionText.match(/^\s*(\d{3,})\b/);
+    if (leadMatch) return 'b' + leadMatch[1];
+  }
+  if (typeof executablePath === 'string') {
+    const pathMatch = executablePath.match(/\b(b\d{3,})\b/i);
+    if (pathMatch) return pathMatch[1].toLowerCase();
+  }
+  return null;
+}
+
+export function compareBuildTags(a, b) {
+  const na = typeof a === 'string' ? Number(a.replace(/^b/i, '')) : NaN;
+  const nb = typeof b === 'string' ? Number(b.replace(/^b/i, '')) : NaN;
+  if (!Number.isFinite(na) || !Number.isFinite(nb)) return 0;
+  return na - nb;
+}
+
+export function resolveInstallBaseDir(currentExecutablePath) {
+  if (typeof currentExecutablePath === 'string') {
+    const trimmed = currentExecutablePath.trim();
+    if (trimmed && path.isAbsolute(trimmed) && !/^[\\/]{2}/.test(trimmed)) {
+      const exeDir = path.dirname(trimmed);
+      if (fs.existsSync(exeDir)) {
+        const baseName = path.basename(exeDir);
+        const parentDir = path.dirname(exeDir);
+        if (/^llama[-_.]/i.test(baseName) && parentDir && parentDir !== exeDir && fs.existsSync(parentDir)) {
+          return parentDir;
+        }
+        return exeDir;
+      }
+    }
+  }
+  return defaultRuntimeDir;
+}
+
+export function buildDirName(assets, tag) {
+  const main = Array.isArray(assets) ? assets[0] : null;
+  if (main?.name) {
+    return main.name.replace(/\.zip$/i, '');
+  }
+  return 'llama-' + (tag || 'latest');
+}
+
+export function selectWindowsBuild(releases, arch, driver, requestedCuda = 'auto') {
   for (const release of releases) {
     if (release.draft || !Array.isArray(release.assets)) continue;
     const { mainAssets, cudartAssets } = extractWinCudaAssets(release);
-    const { selected, available, reason } = selectCudaVersion(mainAssets, 'auto', arch === 'x64' ? driver : null);
+    const { selected, available, reason } = selectCudaVersion(mainAssets, requestedCuda, arch === 'x64' ? driver : null);
     if (selected) return {
+      tag: release.tag_name,
+      publishedAt: release.published_at || null,
+      cuda: selected,
       label: 'CUDA ' + selected, available, reason,
       assets: [mainAssets.get(selected), cudartAssets.get(selected)].filter(Boolean)
     };
     const cpu = release.assets.find(a => a.name.endsWith('-bin-win-cpu-' + arch + '.zip'));
     if (cpu) return {
+      tag: release.tag_name,
+      publishedAt: release.published_at || null,
+      cuda: 'cpu',
       label: 'CPU ' + arch, assets: [cpu], available: arch === 'x64' ? available : [],
       reason: arch === 'x64' ? reason : '当前架构自动选择纯 CPU 版'
     };
   }
   throw new Error('近期官方发行包中没有适配 Windows ' + arch + ' 的版本');
+}
+
+function collectVerifiedVariants(release, arch, driver, recommendedCuda) {
+  const variants = [];
+  const { mainAssets, cudartAssets } = extractWinCudaAssets(release);
+  const cudaVersions = arch === 'x64' ? [...mainAssets.keys()].sort((a, b) => compareVersions(b, a)) : [];
+  for (const ver of cudaVersions) {
+    const assets = [mainAssets.get(ver), cudartAssets.get(ver)].filter(Boolean);
+    if (!assets.every(a => /^sha256:[0-9a-f]{64}$/.test(a.digest))) continue;
+    const higherThanDriver = Boolean(driver && compareVersions(ver, driver) > 0);
+    variants.push({
+      id: ver,
+      label: 'CUDA ' + ver,
+      dirName: buildDirName(assets, release.tag_name),
+      recommended: ver === recommendedCuda,
+      higherThanDriver
+    });
+  }
+  const cpu = (release.assets || []).find(a => a.name.endsWith('-bin-win-cpu-' + arch + '.zip'));
+  if (cpu && /^sha256:[0-9a-f]{64}$/.test(cpu.digest)) {
+    variants.push({
+      id: 'cpu',
+      label: 'CPU ' + arch,
+      dirName: buildDirName([cpu], release.tag_name),
+      recommended: recommendedCuda === 'cpu',
+      higherThanDriver: false
+    });
+  }
+  return variants;
 }
 
 async function get(url, timeout, stage, signal) {
@@ -63,19 +148,127 @@ export function parseWindowsAssets(html, tag) {
   return assets;
 }
 
-function verifiedBuild(releases, arch, driver) {
-  const build = selectWindowsBuild(releases, arch, driver);
+function verifiedBuild(releases, arch, driver, requestedCuda = 'auto') {
+  const build = selectWindowsBuild(releases, arch, driver, requestedCuda);
   if (!build.assets.every(a => /^sha256:[0-9a-f]{64}$/.test(a.digest))) {
     throw new Error('缺少 SHA-256 校验信息');
   }
   return build;
 }
 
-export async function resolveWindowsBuild(arch, driver, report, signal) {
+export async function listRecentWindowsBuilds(arch, driverOrPromise, limit = 5, report = () => {}, signal) {
+  let reason;
+  const resolveDriver = async () => (typeof driverOrPromise?.then === 'function' ? await driverOrPromise : driverOrPromise);
+  const pickVerified = (list, driver) => {
+    const out = [];
+    for (const release of list) {
+      if (out.length >= limit) break;
+      try {
+        const build = verifiedBuild([release], arch, driver);
+        const variants = collectVerifiedVariants(release, arch, driver, build.cuda);
+        out.push({
+          ...build,
+          tag: build.tag || release.tag_name,
+          publishedAt: build.publishedAt || release.published_at || null,
+          dirName: buildDirName(build.assets, build.tag || release.tag_name),
+          variants
+        });
+      } catch {}
+    }
+    return out;
+  };
+
+  try {
+    const [response, driver] = await Promise.all([
+      get('https://api.github.com/repos/' + repo + '/releases?per_page=' + Math.max(15, limit * 3), 12000, '查询版本', signal),
+      resolveDriver()
+    ]);
+    const items = pickVerified(await response.json(), driver);
+    if (items.length) return items;
+    throw new Error('近期官方发行包中没有适配 Windows ' + arch + ' 的版本');
+  } catch (err) {
+    signal?.throwIfAborted();
+    reason = err.message;
+    report(reason + '，正在通过 GitHub 官方发布页查询…');
+  }
+
+  const base = 'https://github.com/' + repo + '/releases';
+  try {
+    const [html, driver] = await Promise.all([
+      get(base, 15000, '读取发布页', signal).then(r => r.text()),
+      resolveDriver()
+    ]);
+    const tags = [...new Set(Array.from(html.matchAll(/\/ggml-org\/llama\.cpp\/releases\/tag\/(b\d+)\b/g), m => m[1]))];
+    const fetchTag = async (tag) => {
+      const listing = await (await get(base + '/expanded_assets/' + tag, 15000, '读取附件列表', signal)).text();
+      const release = { tag_name: tag, assets: parseWindowsAssets(listing, tag) };
+      const build = verifiedBuild([release], arch, driver);
+      const variants = collectVerifiedVariants(release, arch, driver, build.cuda);
+      return {
+        ...build,
+        tag,
+        publishedAt: null,
+        dirName: buildDirName(build.assets, tag),
+        variants
+      };
+    };
+
+    const out = [];
+    let problem = '未找到 Windows 构建版本';
+    const primaryTags = tags.slice(0, limit);
+    const primaryResults = await Promise.allSettled(primaryTags.map(fetchTag));
+    for (let i = 0; i < primaryResults.length; i++) {
+      const res = primaryResults[i];
+      if (res.status === 'fulfilled') out.push(res.value);
+      else problem = primaryTags[i] + ' ' + res.reason?.message;
+    }
+
+    if (out.length < limit && tags.length > limit) {
+      const extraTags = tags.slice(limit, Math.max(8, limit + 3));
+      const extraResults = await Promise.allSettled(extraTags.map(fetchTag));
+      for (let i = 0; i < extraResults.length && out.length < limit; i++) {
+        const res = extraResults[i];
+        if (res.status === 'fulfilled') out.push(res.value);
+        else problem = extraTags[i] + ' ' + res.reason?.message;
+      }
+    }
+
+    if (out.length) return out;
+    throw new Error(problem);
+  } catch (err) {
+    throw new Error(reason + '；官方发布页备用查询失败：' + err.message + '。也可手动解压官方安装包后选择 llama-server.exe');
+  }
+}
+
+export async function resolveWindowsBuild(arch, driver, report, signal, requestedTag, requestedCuda = 'auto') {
+  const tag = typeof requestedTag === 'string' && /^b\d+$/i.test(requestedTag.trim()) ? requestedTag.trim() : null;
+  if (tag) {
+    let reason;
+    try {
+      const response = await get('https://api.github.com/repos/' + repo + '/releases/tags/' + tag, 12000, '查询版本 ' + tag, signal);
+      const release = await response.json();
+      const build = verifiedBuild([release], arch, driver, requestedCuda);
+      return { ...build, tag: build.tag || tag, dirName: buildDirName(build.assets, build.tag || tag) };
+    } catch (err) {
+      signal?.throwIfAborted();
+      reason = err.message;
+      report(reason + '，正在通过 GitHub 官方发布页查询 ' + tag + '…');
+    }
+    const base = 'https://github.com/' + repo + '/releases';
+    try {
+      const listing = await (await get(base + '/expanded_assets/' + tag, 15000, '读取附件列表', signal)).text();
+      const build = verifiedBuild([{ tag_name: tag, assets: parseWindowsAssets(listing, tag) }], arch, driver, requestedCuda);
+      return { ...build, tag, dirName: buildDirName(build.assets, tag) };
+    } catch (err) {
+      throw new Error(reason + '；官方发布页备用查询失败：' + err.message);
+    }
+  }
+
   let reason;
   try {
     const response = await get('https://api.github.com/repos/' + repo + '/releases?per_page=10', 12000, '查询版本', signal);
-    return verifiedBuild(await response.json(), arch, driver);
+    const build = verifiedBuild(await response.json(), arch, driver, requestedCuda);
+    return { ...build, dirName: buildDirName(build.assets, build.tag) };
   } catch (err) {
     signal?.throwIfAborted();
     reason = err.message;
@@ -87,12 +280,13 @@ export async function resolveWindowsBuild(arch, driver, report, signal) {
     const html = await (await get(base, 15000, '读取发布页', signal)).text();
     const tags = [...new Set(Array.from(html.matchAll(/\/ggml-org\/llama\.cpp\/releases\/tag\/(b\d+)\b/g), m => m[1]))];
     let problem = '未找到 Windows 构建版本';
-    for (const tag of tags.slice(0, 3)) {
-      const listing = await (await get(base + '/expanded_assets/' + tag, 15000, '读取附件列表', signal)).text();
+    for (const itemTag of tags.slice(0, 3)) {
+      const listing = await (await get(base + '/expanded_assets/' + itemTag, 15000, '读取附件列表', signal)).text();
       try {
-        return verifiedBuild([{ assets: parseWindowsAssets(listing, tag) }], arch, driver);
+        const build = verifiedBuild([{ tag_name: itemTag, assets: parseWindowsAssets(listing, itemTag) }], arch, driver, requestedCuda);
+        return { ...build, tag: itemTag, dirName: buildDirName(build.assets, itemTag) };
       } catch (err) {
-        problem = tag + ' ' + err.message;
+        problem = itemTag + ' ' + err.message;
       }
     }
     throw new Error(problem);
@@ -108,15 +302,18 @@ export async function verifyServer(file, signal) {
   return version[1].trim();
 }
 
-async function installWindows(report, hardware, signal) {
+export async function installWindows(report, hardware, signal, options = {}) {
   if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) {
     throw new Error('一键安装支持 Windows x64 和 ARM64，请手动选择本机 llama-server');
   }
-  report('正在匹配 Windows ' + process.arch + ' 安装包…');
-  const { label, assets, available, reason } = await resolveWindowsBuild(process.arch, hardware.cuda, report, signal);
-  report('已匹配 ' + label, undefined, { label, available, reason });
-  await fs.promises.mkdir(runtimeDir, { recursive: true });
-  const work = await fs.promises.mkdtemp(path.join(runtimeDir, '.install-'));
+  const requestedTag = options.tag || null;
+  const requestedCuda = options.cuda || 'auto';
+  const targetBaseDir = options.baseDir || runtimeDir;
+  report(requestedTag ? `正在获取版本 ${requestedTag}（Windows ${process.arch}）…` : '正在匹配 Windows ' + process.arch + ' 安装包…');
+  const { tag, dirName, label, assets, available, reason } = await resolveWindowsBuild(process.arch, hardware.cuda, report, signal, requestedTag, requestedCuda);
+  report('已匹配 ' + (tag ? tag + ' · ' : '') + label, undefined, { tag, label, available, reason });
+  await fs.promises.mkdir(targetBaseDir, { recursive: true });
+  const work = await fs.promises.mkdtemp(path.join(targetBaseDir, '.install-'));
   const unpacked = path.join(work, 'files');
   try {
     await fs.promises.mkdir(unpacked);
@@ -125,7 +322,7 @@ async function installWindows(report, hardware, signal) {
       const url = asset.browser_download_url;
       if (!url.startsWith('https://github.com/' + repo + '/releases/download/') ||
           !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) throw new Error('官方安装包缺少可信来源或 SHA-256 校验信息');
-      const message = '正在下载 ' + label + ' · ' + asset.name;
+      const message = '正在下载 ' + (tag ? tag + ' · ' : '') + label + ' · ' + asset.name;
       report(message, 0);
       const response = await get(url, 30 * 60 * 1000, '下载 ' + asset.name, signal);
       const total = Number(response.headers.get('content-length')) || asset.size;
@@ -152,9 +349,17 @@ async function installWindows(report, hardware, signal) {
     const version = await verifyServer(file, signal);
     const backend = { runtime: await cudaRuntime(path.dirname(file), signal), devices: [], pending: true };
     signal?.throwIfAborted();
-    const target = path.join(runtimeDir, 'llama-' + path.basename(work).slice(-6));
+    const folderName = dirName || ('llama-' + (tag || path.basename(work).slice(-6)));
+    const target = path.join(targetBaseDir, folderName);
+    if (fs.existsSync(target)) {
+      try {
+        await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        throw new Error(`目标目录 ${target} 正被占用，请先停止正在运行的 llama-server 后重试`);
+      }
+    }
     await fs.promises.rename(unpacked, target);
-    return { executablePath: path.join(target, path.relative(unpacked, file)), version, label, available, reason, hardware, backend, installed: true };
+    return { executablePath: path.join(target, path.relative(unpacked, file)), version, tag: tag || extractBuildTag(version), label, available, reason, hardware, backend, installed: true };
   } finally {
     await fs.promises.rm(work, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
@@ -168,9 +373,16 @@ export function environmentCandidates(requested, saved, discover) {
   return [requested];
 }
 
-export async function ensureEnvironment({ candidates, pinned, check, report = () => {}, install = false, signal }) {
+export async function ensureEnvironment({ candidates, pinned, check, report = () => {}, install = false, tag = null, cuda = 'auto', installBaseDir = null, signal }) {
   report('正在检测显卡和驱动…');
   const hardwareTask = inspectHardware(signal);
+  if (install === true && tag) {
+    const hardware = await hardwareTask;
+    signal?.throwIfAborted();
+    if (pinned) throw new Error('LLAMA_SERVER_EXECUTABLE 已固定程序路径，无法安装或切换其他版本');
+    report(`正在准备下载版本 ${tag}…`, undefined, { hardware });
+    return installWindows(report, hardware, signal, { tag, cuda, baseDir: installBaseDir || resolveInstallBaseDir(candidates?.[0]) });
+  }
   let failure;
   for (const file of new Set(candidates)) {
     if (!file || !fs.existsSync(file)) continue;
@@ -202,5 +414,5 @@ export async function ensureEnvironment({ candidates, pinned, check, report = ()
     return { state: 'missing', hardware, canInstall: process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch) };
   }
   report('正在准备安装…', undefined, { hardware });
-  return installWindows(report, hardware, signal);
+  return installWindows(report, hardware, signal, { baseDir: installBaseDir || resolveInstallBaseDir(candidates?.[0]) });
 }

@@ -364,6 +364,14 @@ export default function App() {
         addToast({ type: 'success', title: '模型名称已保存', message: payload.customName || payload.filename });
         return;
       }
+      if (payload.launchParams === null) {
+        addToast({
+          type: 'success',
+          title: '已恢复默认参数',
+          message: `已清除 ${payload.filename} 的专属记忆参数`
+        });
+        return;
+      }
       addToast({
         type: 'success',
         title: '已更新模型状态',

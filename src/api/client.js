@@ -26,10 +26,14 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  installEnvironment: executablePath => request('/api/environment/install', {
-    method: 'POST', body: JSON.stringify({ executablePath })
+  installEnvironment: (executablePath, tag, cuda) => request('/api/environment/install', {
+    method: 'POST',
+    body: JSON.stringify({ executablePath, ...(tag ? { tag } : {}), ...(cuda ? { cuda } : {}) })
   }),
   checkEnvironment: executablePath => request('/api/environment/check', {
+    method: 'POST', body: JSON.stringify({ executablePath })
+  }),
+  checkEnvironmentUpdates: executablePath => request('/api/environment/updates', {
     method: 'POST', body: JSON.stringify({ executablePath })
   }),
   environmentStatus: () => request('/api/environment'),

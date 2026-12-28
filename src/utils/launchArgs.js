@@ -61,19 +61,24 @@ export function getModelCapabilities(modelOrFilename = '', currentParams = {}) {
     (ggufMeta?.hasSsm && ggufMeta?.headCount === 0)
   );
 
-  const isRerank = Boolean(
+  const isMmproj = Boolean(
+    (isObj && modelOrFilename.isMmprojModel) ||
+    arch === 'clip' ||
+    /mmproj/i.test(filename)
+  );
+  const isRerank = !isMmproj && Boolean(
     (isObj && modelOrFilename.isRerankModel) ||
     poolingType === 4 ||
     (poolingType == null && /rerank/i.test(filename))
   );
-  const isEmbedding = !isRerank && Boolean(
+  const isEmbedding = !isMmproj && !isRerank && Boolean(
     (isObj && modelOrFilename.isEmbeddingModel) ||
     (poolingType >= 1 && poolingType <= 3) ||
     isEncoderOnly ||
     (poolingType == null && /embed|bge/i.test(filename))
   );
 
-  const role = isRerank ? 'rerank' : isEmbedding ? 'embedding' : 'chat';
+  const role = isMmproj ? 'mmproj' : isRerank ? 'rerank' : isEmbedding ? 'embedding' : 'chat';
   const hasKvCache = role === 'chat' && !isEncoderOnly && !isPureRecurrent;
   const supportsFlashAttn = !isEncoderOnly && !isPureRecurrent;
   const effectiveFlashAttn = supportsFlashAttn && Boolean(currentParams?.flashAttn);
@@ -141,6 +146,16 @@ export function getModelCapabilities(modelOrFilename = '', currentParams = {}) {
         : role === 'embedding'
         ? '向量嵌入模型不支持 --reranking 模式'
         : '仅专用 Rerank 精排模型支持（普通对话模型无重排打分头）'
+    },
+    mmproj: {
+      supported: role === 'chat',
+      reason: role === 'chat'
+        ? ''
+        : role === 'rerank'
+        ? '精排重排模型不支持挂载视觉投影文件'
+        : role === 'embedding'
+        ? '向量嵌入模型不支持挂载视觉投影文件'
+        : '视觉投影文件需挂载到主力对话模型上使用'
     }
   };
 }
@@ -160,6 +175,7 @@ export function normalizeModelParams(params = {}, modelOrFilename = '') {
   const mcpProxy = caps.mcpProxy.supported ? Boolean(params?.mcpProxy) : false;
   const reranking = caps.reranking.forced;
   const embeddings = !reranking && caps.embeddings.forced;
+  const mmproj = caps.mmproj.supported && typeof params?.mmproj === 'string' ? params.mmproj.trim() : '';
 
   return {
     nGpuLayers: parseNum(params?.nGpuLayers, 99),
@@ -173,16 +189,24 @@ export function normalizeModelParams(params = {}, modelOrFilename = '') {
     mcpProxy,
     embeddings,
     reranking,
+    mmproj,
     extraArgs
   };
 }
 
 export function resolveModelParams(globalParams, overrides, modelOrFilename) {
+  const recommended = (
+    modelOrFilename &&
+    typeof modelOrFilename === 'object' &&
+    modelOrFilename.recommendedParams &&
+    typeof modelOrFilename.recommendedParams === 'object'
+  ) ? modelOrFilename.recommendedParams : null;
   return normalizeModelParams({
     ...globalParams,
     embeddings: undefined,
     reranking: undefined,
     extraArgs: stripModelTypeArgs(globalParams?.extraArgs),
+    ...recommended,
     ...overrides
   }, modelOrFilename);
 }

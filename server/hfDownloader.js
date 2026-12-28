@@ -72,8 +72,8 @@ export function parseHfInput(input) {
     throw new Error('未能识别 HuggingFace 仓库信息，请检查输入格式（例如: hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf）');
   }
 
-  // 生成展示友好名称
-  let suggestedName = filename ? filename.replace(/\.gguf$/i, '') : repoId.split('/')[1];
+  // 默认使用完整仓库标识作为展示名称，避免文件名简化造成模型身份误解
+  let suggestedName = repoId;
 
   return {
     rawInput: input,

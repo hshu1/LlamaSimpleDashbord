@@ -110,10 +110,30 @@ function initSchema(db) {
       description TEXT,
       tags TEXT,
       size TEXT DEFAULT '未知',
+      category TEXT DEFAULT 'chat',
+      supports_vision INTEGER DEFAULT 0,
+      mmproj_filename TEXT DEFAULT '',
       added_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
   `);
+
+  // 动态自动迁移 bookmarks 表结构（增加分类与视觉能力字段）
+  try {
+    const bmInfo = db.prepare('PRAGMA table_info(bookmarks)').all();
+    const bmCols = bmInfo.map(c => c.name);
+    if (!bmCols.includes('category')) {
+      db.exec("ALTER TABLE bookmarks ADD COLUMN category TEXT DEFAULT '';");
+    }
+    if (!bmCols.includes('supports_vision')) {
+      db.exec('ALTER TABLE bookmarks ADD COLUMN supports_vision INTEGER DEFAULT 0;');
+    }
+    if (!bmCols.includes('mmproj_filename')) {
+      db.exec("ALTER TABLE bookmarks ADD COLUMN mmproj_filename TEXT DEFAULT '';");
+    }
+  } catch (e) {
+    console.error('[Storage] 自动迁移 bookmarks 表结构异常:', e);
+  }
 
   // 4. 模型元数据与管理状态表 (支持隐藏、失效标记、自定义别名与备注)
   db.exec(`
@@ -148,16 +168,68 @@ function initSchema(db) {
  * 平滑迁移或初始化默认 JSON 文件数据到 SQLite
  */
 function migrateLegacyJsonData(db) {
-  if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get()?.value !== 'pending') return;
-  try {
-    transaction(() => {
-      if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get().value !== 'pending') return;
-      // 初始化模板此前读取失败时，保留用户在此期间添加的收藏。
-      if (!db.prepare('SELECT 1 FROM bookmarks LIMIT 1').get()) insertDefaultBookmarks(db, getDefaultBookmarks());
-      db.exec("UPDATE storage_state SET value='ready' WHERE key='bookmarks'");
-    });
-  } catch (err) {
-    console.error('[Storage] 默认收藏加载失败：', err.message);
+  if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get()?.value === 'pending') {
+    try {
+      transaction(() => {
+        if (db.prepare("SELECT value FROM storage_state WHERE key='bookmarks'").get().value !== 'pending') return;
+        // 初始化模板此前读取失败时，保留用户在此期间添加的收藏。
+        if (!db.prepare('SELECT 1 FROM bookmarks LIMIT 1').get()) insertDefaultBookmarks(db, getDefaultBookmarks());
+        db.exec("UPDATE storage_state SET value='ready' WHERE key='bookmarks'");
+      });
+    } catch (err) {
+      console.error('[Storage] 默认收藏加载失败：', err.message);
+    }
+  }
+
+  // 一次性分类回填与 Qwen3.5-9B 视觉投影模型补充（幂等）
+  const visionState = db.prepare("SELECT value FROM storage_state WHERE key='bookmarks_vision_v1'").get()?.value;
+  if (visionState !== 'ready') {
+    try {
+      const defaults = getDefaultBookmarks();
+      const defaultByKey = new Map(
+        defaults.map(item => [`${String(item.repoId).toLowerCase()}::${String(item.filename).toLowerCase()}`, item])
+      );
+      transaction(() => {
+        const rows = db.prepare('SELECT id, repo_id, filename, tags, category, supports_vision, mmproj_filename FROM bookmarks').all();
+        const updateStmt = db.prepare(
+          'UPDATE bookmarks SET category = ?, supports_vision = ?, mmproj_filename = ? WHERE id = ?'
+        );
+        for (const r of rows) {
+          let tags = [];
+          try {
+            const parsed = JSON.parse(r.tags || '[]');
+            if (Array.isArray(parsed)) tags = parsed;
+          } catch {}
+          const key = `${String(r.repo_id || '').toLowerCase()}::${String(r.filename || '').toLowerCase()}`;
+          const def = defaultByKey.get(key);
+          const category = normalizeBookmarkCategory(r.category) || inferBookmarkCategory({
+            filename: r.filename,
+            repoId: r.repo_id,
+            tags,
+            category: def?.category
+          });
+          const supportsVision = category === 'chat'
+            ? (r.supports_vision ? 1 : (def?.supportsVision ? 1 : 0))
+            : 0;
+          const mmprojFilename = category === 'chat'
+            ? ((r.mmproj_filename || '').trim() || (def?.mmprojFilename || ''))
+            : '';
+          updateStmt.run(category, supportsVision, mmprojFilename, r.id);
+        }
+
+        // 若默认模板中存在视觉投影收藏（如 Qwen3.5-9B mmproj），且当前库里尚未收藏则补充
+        const visionDefaults = defaults.filter(item => item.category === 'mmproj');
+        const existsStmt = db.prepare('SELECT 1 FROM bookmarks WHERE repo_id = ? AND filename = ?');
+        const toInsert = visionDefaults.filter(item => !existsStmt.get(item.repoId, item.filename));
+        if (toInsert.length > 0) {
+          insertDefaultBookmarks(db, toInsert);
+        }
+
+        db.prepare("INSERT OR REPLACE INTO storage_state (key, value) VALUES ('bookmarks_vision_v1', 'ready')").run();
+      });
+    } catch (err) {
+      console.error('[Storage] 收藏夹分类与视觉模型迁移失败：', err.message);
+    }
   }
 }
 
@@ -438,6 +510,26 @@ export function resetUserPresets() {
 
 // ----------------- 模型收藏夹 (bookmarks) 接口 -----------------
 
+const VALID_BOOKMARK_CATEGORIES = new Set(['chat', 'embedding', 'rerank', 'mmproj']);
+
+export function normalizeBookmarkCategory(category) {
+  const clean = typeof category === 'string' ? category.trim().toLowerCase() : '';
+  return VALID_BOOKMARK_CATEGORIES.has(clean) ? clean : '';
+}
+
+export function inferBookmarkCategory(item = {}) {
+  const explicit = normalizeBookmarkCategory(item.category);
+  if (explicit) return explicit;
+  const filename = String(item.filename || '');
+  const repoId = String(item.repoId || item.repo_id || '');
+  const tagsText = Array.isArray(item.tags) ? item.tags.join(' ') : '';
+  const combined = `${filename} ${repoId} ${tagsText}`;
+  if (/mmproj/i.test(filename) || /\bmmproj\b/i.test(tagsText)) return 'mmproj';
+  if (item.recommendedParams?.reranking || /rerank/i.test(combined)) return 'rerank';
+  if (item.recommendedParams?.embeddings || /embed|bge/i.test(combined)) return 'embedding';
+  return 'chat';
+}
+
 /**
  * 获取所有收藏条目
  */
@@ -452,6 +544,11 @@ export function getAllBookmarks() {
       const parsed = JSON.parse(r.tags || '[]');
       if (Array.isArray(parsed)) tags = parsed;
     } catch {}
+    const category = normalizeBookmarkCategory(r.category) || inferBookmarkCategory({
+      filename: r.filename,
+      repoId: r.repo_id,
+      tags
+    });
     return {
       id: r.id,
       name: r.name,
@@ -461,6 +558,9 @@ export function getAllBookmarks() {
       description: r.description || '',
       tags,
       size: (r.size && r.size.trim()) ? r.size : '未知',
+      category,
+      supportsVision: category === 'chat' && Boolean(r.supports_vision),
+      mmprojFilename: category === 'chat' ? (r.mmproj_filename || '') : '',
       addedAt: r.added_at,
       updatedAt: r.updated_at
     };
@@ -473,35 +573,54 @@ export function getAllBookmarks() {
 export function saveBookmark(bookmark) {
   const db = getDb();
   const now = new Date().toISOString();
+  const category = inferBookmarkCategory(bookmark);
+  const supportsVision = category === 'chat' && Boolean(bookmark.supportsVision) ? 1 : 0;
+  const mmprojFilename = category === 'chat' && typeof bookmark.mmprojFilename === 'string'
+    ? bookmark.mmprojFilename.trim()
+    : '';
 
-  // 检查是否已存在同 repoId 和 filename 的记录
-  const findStmt = db.prepare('SELECT id FROM bookmarks WHERE repo_id = ? AND filename = ?');
-  const existing = findStmt.get(bookmark.repoId, bookmark.filename);
+  // 优先按 id 查找（编辑模式），其次按同 repoId + filename 去重更新
+  const existingById = bookmark.id
+    ? db.prepare('SELECT id FROM bookmarks WHERE id = ?').get(bookmark.id)
+    : null;
+  const existingByFile = db.prepare('SELECT id FROM bookmarks WHERE repo_id = ? AND filename = ?')
+    .get(bookmark.repoId, bookmark.filename);
+  const existing = existingById || existingByFile;
 
   if (existing) {
     const updateStmt = db.prepare(`
       UPDATE bookmarks SET
         name = ?,
+        repo_id = ?,
+        filename = ?,
         source_url = ?,
         description = ?,
         tags = ?,
         size = ?,
+        category = ?,
+        supports_vision = ?,
+        mmproj_filename = ?,
         updated_at = ?
       WHERE id = ?
     `);
     updateStmt.run(
       bookmark.name || bookmark.filename,
+      bookmark.repoId,
+      bookmark.filename,
       bookmark.sourceUrl || '',
       bookmark.description || '',
       JSON.stringify(bookmark.tags || []),
       bookmark.size || '未知',
+      category,
+      supportsVision,
+      mmprojFilename,
       now,
       existing.id
     );
   } else {
     const insertStmt = db.prepare(`
-      INSERT INTO bookmarks (id, name, repo_id, filename, source_url, description, tags, size, added_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO bookmarks (id, name, repo_id, filename, source_url, description, tags, size, category, supports_vision, mmproj_filename, added_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     insertStmt.run(
       bookmark.id || ('bm_' + Date.now() + Math.random().toString(36).substring(2, 6)),
@@ -512,6 +631,9 @@ export function saveBookmark(bookmark) {
       bookmark.description || '',
       JSON.stringify(bookmark.tags || []),
       bookmark.size || '未知',
+      category,
+      supportsVision,
+      mmprojFilename,
       bookmark.addedAt || now,
       now
     );
@@ -551,19 +673,61 @@ export function getDefaultBookmarks() {
   const list = JSON.parse(fs.readFileSync(DEFAULT_BOOKMARKS_JSON, 'utf8'));
   if (!Array.isArray(list) || list.some(item =>
     !item || !['repoId', 'filename'].every(key => typeof item[key] === 'string' && item[key].trim()) ||
-    ['id', 'name', 'sourceUrl', 'description', 'size', 'addedAt'].some(key => item[key] != null && typeof item[key] !== 'string') ||
-    (item.tags != null && !(Array.isArray(item.tags) && item.tags.every(tag => typeof tag === 'string')))
+    ['id', 'name', 'sourceUrl', 'description', 'size', 'addedAt', 'category', 'mmprojFilename'].some(key => item[key] != null && typeof item[key] !== 'string') ||
+    (item.supportsVision != null && typeof item.supportsVision !== 'boolean') ||
+    (item.tags != null && !(Array.isArray(item.tags) && item.tags.every(tag => typeof tag === 'string'))) ||
+    (item.recommendedParams != null && (typeof item.recommendedParams !== 'object' || Array.isArray(item.recommendedParams)))
   )) throw new Error('默认收藏模板格式错误');
   return list;
 }
 
+function normalizeModelLookupKey(filename = '') {
+  const normalized = String(filename).replaceAll('\\', '/').trim();
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+let recommendedParamsCache = null;
+
+/**
+ * 读取默认推荐收藏模板中的模型初始化启动参数 (只读)
+ */
+export function getRecommendedModelParamsMap() {
+  try {
+    const stat = fs.statSync(DEFAULT_BOOKMARKS_JSON);
+    if (recommendedParamsCache && recommendedParamsCache.mtimeMs === stat.mtimeMs && recommendedParamsCache.size === stat.size) {
+      return recommendedParamsCache.map;
+    }
+    const map = new Map();
+    for (const item of getDefaultBookmarks()) {
+      if (!item?.filename || !item.recommendedParams) continue;
+      map.set(normalizeModelLookupKey(item.filename), { ...item.recommendedParams });
+    }
+    recommendedParamsCache = { mtimeMs: stat.mtimeMs, size: stat.size, map };
+    return map;
+  } catch {
+    return new Map();
+  }
+}
+
+export function getRecommendedModelParams(filename) {
+  if (!filename) return null;
+  const map = getRecommendedModelParamsMap();
+  const normalized = normalizeModelLookupKey(filename);
+  if (map.has(normalized)) return { ...map.get(normalized) };
+  const base = path.posix.basename(normalized);
+  return map.has(base) ? { ...map.get(base) } : null;
+}
+
 function insertDefaultBookmarks(db, defaultList) {
   const insertStmt = db.prepare(`
-    INSERT INTO bookmarks (id, name, repo_id, filename, source_url, description, tags, size, added_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO bookmarks (id, name, repo_id, filename, source_url, description, tags, size, category, supports_vision, mmproj_filename, added_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const now = new Date().toISOString();
   for (const item of defaultList) {
+    const category = inferBookmarkCategory(item);
+    const supportsVision = category === 'chat' && Boolean(item.supportsVision) ? 1 : 0;
+    const mmprojFilename = category === 'chat' && typeof item.mmprojFilename === 'string' ? item.mmprojFilename.trim() : '';
     insertStmt.run(
       item.id || ('bm_' + Date.now() + Math.random().toString(36).substring(2, 6)),
       item.name || item.filename || '未命名',
@@ -573,6 +737,9 @@ function insertDefaultBookmarks(db, defaultList) {
       item.description || '',
       JSON.stringify(item.tags || []),
       item.size || '未知',
+      category,
+      supportsVision,
+      mmprojFilename,
       item.addedAt || now,
       now
     );

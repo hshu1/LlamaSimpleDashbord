@@ -4,7 +4,21 @@ import { parseNvidia, parseDevices } from './hardware.js';
 import { llamaManager } from './llamaManager.js';
 import { selectCudaVersion } from './cudaAssets.js';
 import assert from 'node:assert/strict';
-import { ensureEnvironment, environmentCandidates, selectWindowsBuild, resolveWindowsBuild, parseWindowsAssets } from './environment.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import {
+  buildDirName,
+  compareBuildTags,
+  defaultRuntimeDir,
+  ensureEnvironment,
+  environmentCandidates,
+  extractBuildTag,
+  listRecentWindowsBuilds,
+  parseWindowsAssets,
+  resolveInstallBaseDir,
+  resolveWindowsBuild,
+  selectWindowsBuild
+} from './environment.js';
 
 test('空输出不代表 CPU 模式', () => {
   assert.equal(parseDevices('').verified, false);
@@ -153,4 +167,54 @@ test('缺少校验值时不会误用相邻附件的摘要', () => {
   const [asset] = parseWindowsAssets(rows, 'b123');
   assert.equal(asset.digest, undefined);
   assert.deepEqual(parseWindowsAssets(rows, 'b124'), []);
+});
+
+test('版本号提取与比较兼容新旧格式', () => {
+  assert.equal(extractBuildTag('1.2.0-dev (build 13739, commit 6ef95e020)'), 'b13739');
+  assert.equal(extractBuildTag('9994 (abcdef12)'), 'b9994');
+  assert.equal(extractBuildTag('', 'D:\\99_lamma\\lamma\\llama-b9994-bin-win-cuda-13.3-x64\\llama-server.exe'), 'b9994');
+  assert.ok(compareBuildTags('b13739', 'b9994') > 0);
+  assert.equal(compareBuildTags('b13739', 'b13739'), 0);
+});
+
+test('安装基础目录优先使用原版本同级目录，不存在时回退到项目默认目录', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'llama-env-test-'));
+  try {
+    const versionedDir = path.join(tmpRoot, 'llama-b9994-bin-win-cuda-13.3-x64');
+    const plainDir = path.join(tmpRoot, 'custom_bin');
+    fs.mkdirSync(versionedDir);
+    fs.mkdirSync(plainDir);
+
+    assert.equal(resolveInstallBaseDir(path.join(versionedDir, 'llama-server.exe')), tmpRoot);
+    assert.equal(resolveInstallBaseDir(path.join(plainDir, 'llama-server.exe')), plainDir);
+    assert.equal(resolveInstallBaseDir(path.join(tmpRoot, 'nonexistent', 'llama-server.exe')), defaultRuntimeDir);
+    assert.equal(resolveInstallBaseDir(''), defaultRuntimeDir);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('查询最近 5 个版本在 API 限流时回退官方发布页并按顺序返回', async t => {
+  const tags = ['b13739', 'b13738', 'b13737', 'b13736', 'b13735', 'b13734'];
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.startsWith('https://api.github.com/')) {
+      return new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
+    }
+    if (url.endsWith('/releases')) {
+      return new Response(tags.map(tag => `<a href="/ggml-org/llama.cpp/releases/tag/${tag}">${tag}</a>`).join(''));
+    }
+    const m = url.match(/expanded_assets\/(b\d+)$/);
+    assert.ok(m);
+    const tag = m[1];
+    const html = [
+      `llama-${tag}-bin-win-cuda-12.4-x64.zip`,
+      `cudart-llama-bin-win-cuda-12.4-x64.zip`
+    ].map(name => `<li><a href="/ggml-org/llama.cpp/releases/download/${tag}/${name}">ZIP</a><span>${digest}</span></li>`).join('');
+    return new Response(html);
+  });
+  const list = await listRecentWindowsBuilds('x64', '13.4', 5);
+  assert.equal(list.length, 5);
+  assert.deepEqual(list.map(item => item.tag), tags.slice(0, 5));
+  assert.equal(list[0].dirName, 'llama-b13739-bin-win-cuda-12.4-x64');
+  assert.equal(buildDirName(list[0].assets, list[0].tag), 'llama-b13739-bin-win-cuda-12.4-x64');
 });

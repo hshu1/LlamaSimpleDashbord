@@ -16,6 +16,8 @@
  * @param {string} options.cacheTypeV KV 缓存 V 量化格式 ('f16' | 'q8_0' | 'q4_0' | 'q4_1')
  * @param {boolean} options.flashAttn 是否开启 Flash Attention
  * @param {boolean} options.mcpProxy 是否开启额外代理开销
+ * @param {string} options.mmproj 挂载的视觉投影文件名 (--mmproj)
+ * @param {number} options.mmprojSizeBytes 视觉投影文件大小 (字节数)
  * 
  * // === 新增显式模型参数 (强烈建议传入，避免猜测) ===
  * @param {number} options.numLayers 模型总层数 (如 Llama 8B 为 32, Qwen 14B 为 48)
@@ -34,6 +36,8 @@ export function estimateFullContextVram({
   cacheTypeV = 'f16',
   flashAttn = true,
   mcpProxy = false,
+  mmproj = '',
+  mmprojSizeBytes = 0,
   // 显式模型参数 (若未传则根据模型文件大小或名称自动推导)
   numLayers = null,
   numKvHeads = null,
@@ -107,6 +111,17 @@ export function estimateFullContextVram({
   if (mcpProxy) cudaOverheadGB += 0.15;
   if (safeParallel > 1) cudaOverheadGB += 0.10; // 多序列额外上下文管理
 
+  // --- 7.5 视觉投影模型 (--mmproj) 权重与编码缓冲开销 ---
+  // llama.cpp 默认在 GPU 模式下将整个 mmproj 视觉编码器权重与图像 patch 推理缓冲区卸载到显存
+  const hasMmproj = (typeof mmprojSizeBytes === 'number' && mmprojSizeBytes > 0) || Boolean(typeof mmproj === 'string' && mmproj.trim());
+  const mmprojWeightGB = hasMmproj
+    ? (typeof mmprojSizeBytes === 'number' && mmprojSizeBytes > 0 ? mmprojSizeBytes / (1024 * 1024 * 1024) : 0.85)
+    : 0;
+  const mmprojComputeGB = hasMmproj
+    ? Math.max(0.25, Math.min(0.6, mmprojWeightGB * 0.35))
+    : 0;
+  const mmprojTotalGB = mmprojWeightGB + mmprojComputeGB;
+
   // --- 8. 总显存与总内存分配 (修正点3: KV Cache 整体归属) ---
   let totalVramGB = 0;
   let totalRamGB = 0;
@@ -114,10 +129,10 @@ export function estimateFullContextVram({
   if (!isGpuOffload) {
     // 纯 CPU 模式 (nGpuLayers = 0)
     totalVramGB = 0.1; // 仅显示驱动
-    totalRamGB = actualModelSizeGB + kvCacheGB + computeBufferGB + 1.5;
+    totalRamGB = actualModelSizeGB + kvCacheGB + computeBufferGB + mmprojTotalGB + 1.5;
   } else {
-    // GPU 混合或全量模式 (只要 nGpuLayers > 0, KV Cache 和 Compute Buffer 都在 GPU)
-    totalVramGB = modelVramGB + kvCacheGB + computeBufferGB + cudaOverheadGB;
+    // GPU 混合或全量模式 (只要 nGpuLayers > 0, KV Cache、Compute Buffer 与 mmproj 均在 GPU)
+    totalVramGB = modelVramGB + kvCacheGB + computeBufferGB + cudaOverheadGB + mmprojTotalGB;
     // RAM 仅存未卸载的模型权重 + 通信/进程基础内存
     totalRamGB = modelRamGB + 0.6;
   }
@@ -132,6 +147,10 @@ export function estimateFullContextVram({
     kvCacheVram: kvCacheGB.toFixed(1),
     computeBufferVram: computeBufferGB.toFixed(1),
     overheadVram: cudaOverheadGB.toFixed(1),
+    mmprojVram: (isGpuOffload ? mmprojTotalGB : 0).toFixed(1),
+    mmprojWeightVram: (isGpuOffload ? mmprojWeightGB : 0).toFixed(1),
+    mmprojComputeVram: (isGpuOffload ? mmprojComputeGB : 0).toFixed(1),
+    hasMmproj,
     systemRam: totalRamGB.toFixed(1),
     isPartialOffload: isGpuOffload && offloadRatio < 1.0,
     isPureCpu: !isGpuOffload,

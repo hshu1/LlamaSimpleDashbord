@@ -9,6 +9,7 @@ server/config/lamma.db-shm
 server/config/*.db*
 server/config/launcher-*.json
 server/config/download-queue.json*
+server/config/router_models*.ini
 *.db
 *.db-wal
 *.db-shm

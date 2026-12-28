@@ -1,13 +1,19 @@
-import { configDir } from './paths.js';
 import { createInterface } from 'node:readline';
 import { spawn, execFile } from 'child_process';
 import fs from 'fs';
+import os from 'node:os';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import EventEmitter from 'events';
 import http from 'http';
 import { normalizeModelParams, resolveModelParams, readExtraOptions, tokenizeArgs } from '../src/utils/launchArgs.js';
 
-const ROUTER_INI_PATH = path.join(configDir, 'router_models.ini');
+function resolveEffectiveModelParams(globalParams, model, override) {
+  const overrides = override
+    ? { ...(model?.launchParams || null), ...override }
+    : model?.launchParams;
+  return resolveModelParams(globalParams, overrides, model);
+}
 /**
  * 提取纯净模型别名（去除 .gguf 后缀）
  */
@@ -32,6 +38,7 @@ function buildParamsSignature(norm) {
     mcpProxy: norm.mcpProxy,
     embeddings: norm.embeddings,
     reranking: norm.reranking,
+    mmproj: norm.mmproj || '',
     extraArgs: norm.extraArgs
   });
 }
@@ -192,11 +199,6 @@ class LlamaManager extends EventEmitter {
    * 注意：b9994 禁止 UTF-8 BOM，且禁止顶层无段键值（如 version = 1），否则会产生幽灵 [default] 模型
    */
   generateRouterPresetIni(models = [], fallbackGlobalParams = {}, perModelOverrides = {}) {
-    const dir = path.dirname(ROUTER_INI_PATH);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
     this.appliedPresetSignatures.clear();
     this.appliedModelParams.clear();
     this.aliasToFilename.clear();
@@ -206,18 +208,29 @@ class LlamaManager extends EventEmitter {
     const usedAliases = new Set();
     const nextRouterModels = [];
     const reserved = new Set([
-      'm', 'model', 'port', 'host', 'a', 'alias', 'models-dir', 'models-preset', 'webui-mcp-proxy', 'embeddings', 'reranking'
+      'm', 'model', 'port', 'host', 'a', 'alias', 'models-dir', 'models-preset', 'webui-mcp-proxy', 'embeddings', 'reranking', 'mmproj'
     ]);
+
+    const mmprojPathMap = new Map();
+    for (const m of models) {
+      if (!m || !m.filename || m.isBroken || !m.fullPath || !fs.existsSync(m.fullPath)) continue;
+      if (m.isMmprojModel || /mmproj/i.test(m.filename)) {
+        const key = m.filename.replaceAll('\\', '/').toLowerCase();
+        mmprojPathMap.set(key, m.fullPath);
+        mmprojPathMap.set(path.posix.basename(key), m.fullPath);
+      }
+    }
 
     for (const m of models) {
       if (!m || !m.filename || m.isBroken) continue;
+      if (m.isMmprojModel || /mmproj/i.test(m.filename)) continue;
       if (m.fullPath && !fs.existsSync(m.fullPath)) continue;
 
       const alias = m.apiAlias || toModelAlias(m.filename);
       if (usedAliases.has(alias.toLowerCase())) throw new Error(`API 别名重复，请在本地已有模型中重命名：${alias}`);
       usedAliases.add(alias.toLowerCase());
-      // 若无专属参数，基于全局参数继承时剥离 embeddings/reranking，并按模型真实能力清洗不支持项
-      const norm = resolveModelParams(fallbackGlobalParams, perModelOverrides[m.filename] || m.launchParams, m);
+      // 若无专属参数，优先套用模型推荐初始化参数，再继承全局参数并按模型真实能力清洗不支持项
+      const norm = resolveEffectiveModelParams(fallbackGlobalParams, m, perModelOverrides[m.filename]);
 
       const entries = new Map([
         ['model', m.fullPath],
@@ -242,6 +255,15 @@ class LlamaManager extends EventEmitter {
       } else if (norm.embeddings) {
         entries.set('embeddings', 'true');
       }
+      if (norm.mmproj) {
+        const lookupKey = norm.mmproj.replaceAll('\\', '/').toLowerCase();
+        const candidatePath = mmprojPathMap.get(lookupKey)
+          || mmprojPathMap.get(path.posix.basename(lookupKey))
+          || (path.isAbsolute(norm.mmproj) ? norm.mmproj : path.resolve(path.dirname(m.fullPath), norm.mmproj));
+        if (candidatePath && fs.existsSync(candidatePath)) {
+          entries.set('mmproj', candidatePath);
+        }
+      }
 
       // 安全转换附加参数 (--key val -> key = val; --flag -> flag = true)，跳过路由托管保留键
       for (const [key, value] of new Map(readExtraOptions(norm.extraArgs))) {
@@ -264,10 +286,15 @@ class LlamaManager extends EventEmitter {
     }
 
     const iniContent = (sections.join('\n\n') + '\n').replace(/^\uFEFF/, '');
-    fs.writeFileSync(ROUTER_INI_PATH, Buffer.from(iniContent, 'utf8'));
+    const prevIni = this.routerIni;
+    this.routerIni = path.join(os.tmpdir(), 'llama-router-' + randomUUID() + '.ini');
+    fs.writeFileSync(this.routerIni, iniContent, { flag: 'wx', mode: 0o600 });
+    if (prevIni && prevIni !== this.routerIni) {
+      fs.promises.unlink(prevIni).catch(() => {});
+    }
     this.routerModels = nextRouterModels;
 
-    return ROUTER_INI_PATH;
+    return this.routerIni;
   }
 
   /**
@@ -485,6 +512,7 @@ class LlamaManager extends EventEmitter {
     mode = 'router',
     executablePath,
     modelPath = '',
+    modelsDir = '',
     modelFilename = path.basename(modelPath),
     modelObj = null,
     models = [],
@@ -556,6 +584,18 @@ class LlamaManager extends EventEmitter {
         if (norm.mcpProxy) args.push('--webui-mcp-proxy');
         if (norm.reranking) args.push('--reranking');
         else if (norm.embeddings) args.push('--embeddings');
+        if (norm.mmproj) {
+          const mmprojCandidates = path.isAbsolute(norm.mmproj)
+            ? [norm.mmproj]
+            : [
+                ...(modelsDir ? [path.resolve(modelsDir, norm.mmproj)] : []),
+                path.resolve(path.dirname(modelPath), norm.mmproj)
+              ];
+          const resolvedMmproj = mmprojCandidates.find(p => fs.existsSync(p));
+          if (resolvedMmproj) {
+            args.push('--mmproj', resolvedMmproj);
+          }
+        }
         if (norm.extraArgs && typeof norm.extraArgs === 'string') {
           args.push(...tokenizeArgs(norm.extraArgs));
         }
@@ -805,7 +845,7 @@ class LlamaManager extends EventEmitter {
         modelPath: targetModelObj.fullPath,
         modelFilename: firstFile,
         modelObj: targetModelObj,
-        params: resolveModelParams(globalParams, perModelOverrides[firstFile] || targetModelObj.launchParams, targetModelObj),
+        params: resolveEffectiveModelParams(globalParams, targetModelObj, perModelOverrides[firstFile]),
         host,
         port
       });
@@ -862,7 +902,7 @@ class LlamaManager extends EventEmitter {
         break;
       }
       const modelObj = allModels.find(m => m.filename === filename);
-      const desiredNorm = resolveModelParams(globalParams, perModelOverrides[filename] || modelObj?.launchParams, modelObj || filename);
+      const desiredNorm = resolveEffectiveModelParams(globalParams, modelObj || { filename }, perModelOverrides[filename]);
       const desiredSig = buildParamsSignature(desiredNorm);
       const currentSig = this.appliedPresetSignatures.get(alias);
       if (currentSig !== desiredSig || this.dirtyIniAliases.has(alias)) {
@@ -1021,6 +1061,10 @@ class LlamaManager extends EventEmitter {
   }
 
   cleanup() {
+    if (this.routerIni) {
+      fs.promises.unlink(this.routerIni).catch(() => {});
+      this.routerIni = null;
+    }
     this.initialLoads = null;
     if (this.healthCheckTimer) {
       clearInterval(this.healthCheckTimer);

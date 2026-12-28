@@ -104,7 +104,11 @@ export default function SettingsModal({
   const [activeTab, setActiveTab] = useState('core');
   const [showDetails, setShowDetails] = useState(false);
   const [environment, setEnvironment] = useState({ state: 'idle' });
+  const [updateCheck, setUpdateCheck] = useState({ state: 'idle', data: null, error: '' });
+  const [selectedReleaseTag, setSelectedReleaseTag] = useState('');
+  const [selectedVariantId, setSelectedVariantId] = useState('');
   const checking = environment.state === 'running';
+  const checkingUpdates = updateCheck.state === 'loading';
   useEffect(() => {
     if (!isOpen || !environment.backend?.pending) return;
     let stopped = false;
@@ -233,6 +237,7 @@ export default function SettingsModal({
         if (file) {
           setPathCheck({ path: result.path, exists: true });
           setEnvironment({ state: 'idle' });
+          setUpdateCheck({ state: 'idle', data: null, error: '' });
         }
         setFormData(prev => ({ ...prev, [targetField]: result.path }));
         addToast?.({ type: 'success', title: file ? '已选择文件' : '已选择模型目录', message: result.path });
@@ -244,14 +249,21 @@ export default function SettingsModal({
     }
   };
 
-  const checkEnvironment = async (install = false) => {
+  const checkEnvironment = async (install = false, tag = null, cuda = null) => {
     const generation = ++checkGeneration.current;
     const stale = () => !install && generation !== checkGeneration.current;
     setShowDetails(false);
-    setEnvironment({ state: 'running', installing: install, message: '正在检测本地环境…' });
+    setEnvironment({
+      state: 'running',
+      installing: install,
+      tag: tag || null,
+      message: install && tag ? `正在准备下载版本 ${tag}…` : '正在检测本地环境…'
+    });
     try {
       const selectedPath = formData.executablePath.trim();
-      let result = install ? await api.installEnvironment(selectedPath) : await api.checkEnvironment(selectedPath);
+      let result = install
+        ? await api.installEnvironment(selectedPath, tag, cuda)
+        : await api.checkEnvironment(selectedPath);
       while (result.state === 'running') {
         if (stale()) return;
         setEnvironment(result);
@@ -273,6 +285,14 @@ export default function SettingsModal({
       if (result.state !== 'ready') throw new Error('检测中断，请重试');
       setFormData(prev => ({ ...prev, executablePath: result.executablePath }));
       setPathCheck({ path: result.executablePath, exists: true });
+      if (install) {
+        setUpdateCheck({ state: 'idle', data: null, error: '' });
+        addToast?.({
+          type: 'success',
+          title: 'llama.cpp 更新完成',
+          message: `已切换至 ${result.tag || result.version}：${result.executablePath}`
+        });
+      }
       // 检测草稿路径不刷新已保存的配置，避免覆盖用户的其他输入。
       if (install || !selectedPath) {
         refreshedPath.current = result.executablePath;
@@ -281,6 +301,22 @@ export default function SettingsModal({
       setEnvironment(result);
     } catch (err) {
       if (!stale()) setEnvironment({ state: 'error', message: err.message });
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setUpdateCheck({ state: 'loading', data: null, error: '' });
+    try {
+      const selectedPath = formData.executablePath.trim();
+      const res = await api.checkEnvironmentUpdates(selectedPath);
+      const list = Array.isArray(res.releases) ? res.releases : [];
+      const first = list[0];
+      setSelectedReleaseTag(first?.tag || '');
+      const defaultVariant = first?.variants?.find(v => v.recommended) || first?.variants?.[0];
+      setSelectedVariantId(defaultVariant?.id || first?.cuda || '');
+      setUpdateCheck({ state: 'ready', data: res, error: '' });
+    } catch (err) {
+      setUpdateCheck({ state: 'error', data: null, error: err.message || '检查更新失败' });
     }
   };
 
@@ -585,17 +621,137 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       )}
                       <button type="button" className={environment.canInstall ? 'btn btn-ghost' : 'btn btn-primary'}
                         style={{ flexShrink: 0, fontSize: 12, padding: '5px 10px' }}
-                        disabled={checking || detecting || saving || resetting || !!picking} onClick={() => checkEnvironment()}>
+                        disabled={checking || checkingUpdates || detecting || saving || resetting || !!picking} onClick={() => checkEnvironment()}>
                         <RefreshCw size={14} />{checking ? (environment.installing ? '安装中…' : '检测中…') : '环境检测'}
+                      </button>
+                      <button type="button" className="btn btn-secondary"
+                        style={{ flexShrink: 0, fontSize: 12, padding: '5px 10px' }}
+                        disabled={checking || checkingUpdates || detecting || saving || resetting || !!picking}
+                        onClick={handleCheckUpdates}
+                        title="查询 GitHub 官方最近 5 个 llama.cpp 版本并选择下载更新">
+                        <Download size={14} />{checkingUpdates ? '检查中…' : '检查更新'}
                       </button>
                       {(environment.canInstall || (environment.state === 'error' && environment.installing)) && (
                         <button type="button" className="btn btn-primary" style={{ flexShrink: 0, fontSize: 12, padding: '5px 10px' }}
-                          disabled={detecting || saving || resetting || !!picking} onClick={() => checkEnvironment(true)}
+                          disabled={checking || checkingUpdates || detecting || saving || resetting || !!picking} onClick={() => checkEnvironment(true)}
                           title="从 GitHub 官方发布页下载并安装匹配的 Windows 版本">
                           <Download size={14} />{environment.canInstall ? '下载安装' : '重试安装'}
                         </button>
                       )}
                     </div>
+                    {updateCheck.state === 'error' && (
+                      <div role="status" style={{ marginTop: 8, fontSize: 12, color: 'var(--c-rose)', overflowWrap: 'anywhere' }}>
+                        检查更新失败：{updateCheck.error}
+                      </div>
+                    )}
+                    {updateCheck.state === 'ready' && updateCheck.data && (() => {
+                      const info = updateCheck.data;
+                      const list = info.releases || [];
+                      const chosen = list.find(r => r.tag === selectedReleaseTag) || list[0];
+                      const variants = chosen?.variants?.length
+                        ? chosen.variants
+                        : (chosen ? [{ id: chosen.cuda || 'auto', label: chosen.label, targetDir: chosen.targetDir, recommended: true }] : []);
+                      const chosenVariant = variants.find(v => v.id === selectedVariantId)
+                        || variants.find(v => v.recommended)
+                        || variants[0];
+                      const currentLabel = [info.currentTag, info.currentRuntime].filter(Boolean).join(' · ');
+                      const driverCuda = info.hardware?.cuda;
+                      return (
+                        <div style={{
+                          marginTop: 10,
+                          padding: '9px 10px',
+                          borderRadius: 6,
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-color)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                          fontSize: 12
+                        }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span style={{ fontWeight: 600, color: info.hasUpdate ? 'var(--c-llama-sky)' : 'var(--c-emerald)' }}>
+                              {info.hasUpdate
+                                ? `发现新版本 ${info.latestTag}${currentLabel ? `（当前 ${currentLabel}）` : '（未检测到本地版本）'}`
+                                : `当前已是最新版本 ${currentLabel || info.latestTag || ''}（可切换最近 5 个版本）`}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{ padding: '2px 5px', fontSize: 11 }}
+                              onClick={() => setUpdateCheck({ state: 'idle', data: null, error: '' })}
+                              title="收起更新列表"
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                          {list.length > 0 && (
+                            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <select
+                                aria-label="选择 llama.cpp 版本"
+                                className="input-text"
+                                style={{ flex: '1 1 170px', minWidth: 160, fontSize: 12, padding: '5px 8px' }}
+                                disabled={checking || info.pinned}
+                                value={selectedReleaseTag || list[0].tag}
+                                onChange={(e) => {
+                                  const nextTag = e.target.value;
+                                  setSelectedReleaseTag(nextTag);
+                                  const nextItem = list.find(r => r.tag === nextTag);
+                                  const nextVariants = nextItem?.variants || [];
+                                  if (nextVariants.length && !nextVariants.some(v => v.id === selectedVariantId)) {
+                                    const def = nextVariants.find(v => v.recommended) || nextVariants[0];
+                                    setSelectedVariantId(def?.id || '');
+                                  }
+                                }}
+                              >
+                                {list.map((item, idx) => (
+                                  <option key={item.tag} value={item.tag}>
+                                    {item.tag}
+                                    {item.publishedAt ? ` · ${item.publishedAt.slice(0, 10)}` : ''}
+                                    {idx === 0 ? ' (最新/默认)' : ''}
+                                    {item.isCurrent ? ' [当前版本]' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                              {variants.length > 0 && (
+                                <select
+                                  aria-label="选择运行库版本"
+                                  className="input-text"
+                                  style={{ flex: '1 1 160px', minWidth: 150, fontSize: 12, padding: '5px 8px' }}
+                                  disabled={checking || info.pinned}
+                                  value={chosenVariant?.id || ''}
+                                  onChange={(e) => setSelectedVariantId(e.target.value)}
+                                >
+                                  {variants.map(v => (
+                                    <option key={v.id} value={v.id}>
+                                      {v.label}
+                                      {v.recommended ? ' (推荐)' : ''}
+                                      {v.higherThanDriver && driverCuda ? ` (高于驱动 ${driverCuda})` : ''}
+                                      {v.isCurrent ? ' [当前]' : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                style={{ flexShrink: 0, fontSize: 12, padding: '5px 12px' }}
+                                disabled={checking || info.pinned || !chosen}
+                                onClick={() => checkEnvironment(true, chosen.tag, chosenVariant?.id)}
+                                title={info.pinned ? '已通过环境变量 LLAMA_SERVER_EXECUTABLE 固定路径，无法切换' : '下载所选版本并自动切换路径'}
+                              >
+                                <Download size={14} />下载所选版本
+                              </button>
+                            </div>
+                          )}
+                          {chosenVariant && (
+                            <div style={{ color: 'var(--text-muted)', fontSize: 11.5, overflowWrap: 'anywhere' }}>
+                              安装目标：{chosenVariant.targetDir}
+                              {info.usesDefaultDir ? '（未找到原目录，将按项目默认目录配置）' : '（下载到原引擎同级目录）'}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {liveLayers.map(({ id, layers }) => (
                       <div key={id} style={{ marginTop: 6, fontSize: 12, overflowWrap: 'anywhere' }}>
                         {id} · {layers.startsWith('0/') ? '未卸载模型层到 GPU' : 'GPU 加速运行中'} · GPU 层数 {layers}
@@ -668,7 +824,10 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       value={formData.executablePath}
                       onChange={(e) => {
                         setFormData({ ...formData, executablePath: e.target.value });
-                        if (!checking) setEnvironment({ state: 'idle' });
+                        if (!checking) {
+                          setEnvironment({ state: 'idle' });
+                          setUpdateCheck({ state: 'idle', data: null, error: '' });
+                        }
                       }}
                       className="input-text"
                       style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}

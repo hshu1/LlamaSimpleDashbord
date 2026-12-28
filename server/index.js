@@ -1,8 +1,17 @@
 import { configDir } from './paths.js';
 import express from 'express';
 import { closePicker, requestPicker } from './windowsPicker.js';
-import { ensureEnvironment, environmentCandidates } from './environment.js';
-import { inspectBackend } from './hardware.js';
+import {
+  compareBuildTags,
+  defaultRuntimeDir,
+  ensureEnvironment,
+  environmentCandidates,
+  extractBuildTag,
+  listRecentWindowsBuilds,
+  resolveInstallBaseDir,
+  verifyServer
+} from './environment.js';
+import { cudaRuntime, inspectBackend, inspectCudaDriver } from './hardware.js';
 import { registerLauncher, stopRegisteredInstance } from './windowsLauncher.js';
 import { resolveModelParams } from '../src/utils/launchArgs.js';
 import fs from 'fs';
@@ -43,7 +52,8 @@ import {
   resetUserPresets,
   saveModelMetadata,
   getAllModelMetadata,
-  getModelMetadata
+  getModelMetadata,
+  getRecommendedModelParams
 } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -361,34 +371,116 @@ let deviceProbe;
 app.get('/api/environment', (req, res) => res.json(environment));
 app.post(['/api/environment', '/api/environment/check'], (req, res) => runEnvironmentCheck(req, res, false));
 app.post('/api/environment/install', (req, res) => runEnvironmentCheck(req, res, true));
+app.post('/api/environment/updates', jsonRoute(async (req, res) => {
+  if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) {
+    return res.status(400).json({ error: '检查更新与一键下载仅支持 Windows x64 和 ARM64' });
+  }
+  const requested = req.body?.executablePath;
+  if (requested !== undefined && typeof requested !== 'string') {
+    return res.status(400).json({ error: '请选择本机 llama-server 的完整路径' });
+  }
+  const { config } = getEffectiveConfig();
+  const effectiveExe = (trustedExecutable || (requested !== undefined ? requested : config.executablePath) || '').trim();
+  const targetBaseDir = resolveInstallBaseDir(effectiveExe);
+  const usesDefaultDir = path.resolve(targetBaseDir) === path.resolve(defaultRuntimeDir);
+
+  const hardwareTask = inspectCudaDriver(shutdownSignal.signal);
+  const localCheckTask = (async () => {
+    if (!effectiveExe || !fs.existsSync(effectiveExe)) return [null, null];
+    try {
+      const checked = checkedExecutable(effectiveExe);
+      return await Promise.all([
+        verifyServer(checked, shutdownSignal.signal),
+        cudaRuntime(path.dirname(checked), shutdownSignal.signal).catch(() => null)
+      ]);
+    } catch {
+      return [null, null];
+    }
+  })();
+
+  const [[[currentVersion, currentRuntime], hardware], builds] = await Promise.all([
+    Promise.all([localCheckTask, hardwareTask]),
+    listRecentWindowsBuilds(process.arch, hardwareTask.then(h => h.cuda), 5, () => {}, shutdownSignal.signal)
+  ]);
+  const currentTag = extractBuildTag(currentVersion, effectiveExe);
+  const latestTag = builds[0]?.tag || null;
+  const hasUpdate = Boolean(latestTag && (!currentTag || compareBuildTags(latestTag, currentTag) > 0));
+
+  res.json({
+    success: true,
+    currentTag,
+    currentVersion,
+    currentRuntime,
+    latestTag,
+    hasUpdate,
+    targetBaseDir,
+    usesDefaultDir,
+    pinned: !!trustedExecutable,
+    hardware,
+    releases: builds.map(item => ({
+      tag: item.tag,
+      cuda: item.cuda,
+      label: item.label,
+      publishedAt: item.publishedAt || null,
+      dirName: item.dirName,
+      targetDir: path.join(targetBaseDir, item.dirName),
+      isCurrent: Boolean(currentTag && item.tag && item.tag.toLowerCase() === currentTag.toLowerCase()),
+      variants: (item.variants || []).map(v => ({
+        ...v,
+        targetDir: path.join(targetBaseDir, v.dirName),
+        isCurrent: Boolean(
+          currentTag && item.tag && item.tag.toLowerCase() === currentTag.toLowerCase() &&
+          currentRuntime && v.label.toLowerCase() === currentRuntime.toLowerCase()
+        )
+      })),
+      reason: item.reason
+    }))
+  });
+}));
 
 function runEnvironmentCheck(req, res, install) {
   if (!req.is('application/json')) return res.status(415).json({ error: '需要 JSON 请求' });
   const requested = req.body?.executablePath;
+  const rawTag = req.body?.tag;
+  const rawCuda = req.body?.cuda;
+  const tag = typeof rawTag === 'string' && rawTag.trim() ? rawTag.trim() : null;
+  const cuda = typeof rawCuda === 'string' && rawCuda.trim() ? rawCuda.trim() : 'auto';
   if (requested !== undefined && typeof requested !== 'string') {
     return res.status(400).json({ error: '请选择本机 llama-server 的完整路径' });
+  }
+  if (tag && !/^b\d+$/i.test(tag)) {
+    return res.status(400).json({ error: '无效的版本号格式，应为类似 b13739 的发布标签' });
+  }
+  if (cuda && !/^(auto|cpu|\d+\.\d+)$/i.test(cuda)) {
+    return res.status(400).json({ error: '无效的运行版本参数，应为 auto、cpu 或类似 12.4 的 CUDA 版本号' });
   }
   if (requested && trustedExecutable && path.relative(trustedExecutable, requested)) {
     return res.status(400).json({ error: '当前服务已通过 LLAMA_SERVER_EXECUTABLE 固定程序路径，无法检测其他版本' });
   }
   if (environment.state === 'running') {
-    if (environment.requested !== requested || environment.installing !== install) {
+    if (environment.requested !== requested || environment.installing !== install || environment.tag !== tag || environment.cuda !== cuda) {
       return res.status(409).json({ error: '另一项环境检测或安装正在进行，请稍后重试' });
     }
     return res.json(environment);
   }
   deviceProbe?.abort();
   const { config } = getEffectiveConfig();
-  const details = { installing: install, requested };
+  const details = { installing: install, requested, tag, cuda };
   const report = (message, percent, update) => {
     Object.assign(details, update);
     environment = { state: 'running', message, percent, ...details };
   };
-  report('正在检测 llama-server…');
+  report(install && tag ? `正在准备下载版本 ${tag}…` : '正在检测 llama-server…');
   res.status(202).json(environment);
+  const installBaseDir = install
+    ? resolveInstallBaseDir(requested !== undefined ? requested : config.executablePath)
+    : null;
   environmentTask = ensureEnvironment({
     signal: shutdownSignal.signal,
     install,
+    tag,
+    cuda,
+    installBaseDir,
     candidates: environmentCandidates(trustedExecutable || requested, config.executablePath, searchForLlamaServer),
     pinned: !!trustedExecutable,
     check: checkedExecutable,
@@ -461,9 +553,12 @@ app.post('/api/models/meta', async (req, res) => {
     }
     saveModelMetadata(filename, { isHidden, isBroken, customName: customName?.trim(), apiAlias: apiAlias?.trim(), description, tags, launchParams });
     const result = await getLocalModels(config.modelsPath);
-    if (launchParams && typeof launchParams === 'object') {
+    if (launchParams !== undefined) {
       const targetModelObj = (result.models || []).find(m => m.filename === filename);
-      llamaManager.markModelParamsUpdated(targetModelObj || filename, launchParams);
+      const effectiveParams = (launchParams && typeof launchParams === 'object')
+        ? launchParams
+        : resolveModelParams(config.launchParams, null, targetModelObj || filename);
+      llamaManager.markModelParamsUpdated(targetModelObj || filename, effectiveParams);
     }
     res.json({
       success: true,
@@ -593,14 +688,25 @@ app.post('/api/server/start', async (req, res) => {
         baseName = path.basename(modelPath);
       }
       const ggufMeta = readGgufMetadata(modelPath);
-      const singleModelObj = { filename: baseName, ggufMeta, apiAlias: getModelMetadata(baseName)?.apiAlias };
+      const savedMeta = getModelMetadata(baseName);
+      const singleModelObj = {
+        filename: baseName,
+        ggufMeta,
+        apiAlias: savedMeta?.apiAlias,
+        recommendedParams: getRecommendedModelParams(baseName)
+      };
       const result = await llamaManager.startServer({
         mode: 'single',
         executablePath: executable,
         modelPath,
+        modelsDir: config.modelsPath,
         modelFilename: baseName,
         modelObj: singleModelObj,
-        params: resolveModelParams(config.launchParams, params || getModelMetadata(baseName)?.launchParams, singleModelObj),
+        params: resolveModelParams(
+          config.launchParams,
+          params ? { ...(savedMeta?.launchParams || null), ...params } : savedMeta?.launchParams,
+          singleModelObj
+        ),
         host,
         port
       });

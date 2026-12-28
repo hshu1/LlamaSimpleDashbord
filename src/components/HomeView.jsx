@@ -36,7 +36,8 @@ import {
   AlertTriangle,
   Pause,
   Save,
-  X
+  X,
+  Image as ImageIcon
 } from 'lucide-react';
 import LogViewer from './LogViewer.jsx';
 import ChatPlayground from './ChatPlayground.jsx';
@@ -181,6 +182,19 @@ const DEFAULT_PRESETS = [
   }
 ];
 
+function detectBackendLabel(executablePath) {
+  if (!executablePath || typeof executablePath !== 'string') return null;
+  const cudaMatch = executablePath.match(/cuda[-_]?(\d+(?:\.\d+)?)/i);
+  if (cudaMatch) return `CUDA ${cudaMatch[1]}`;
+  if (/vulkan/i.test(executablePath)) return 'Vulkan';
+  if (/rocm|hip/i.test(executablePath)) return 'ROCm';
+  if (/sycl/i.test(executablePath)) return 'SYCL';
+  if (/opencl/i.test(executablePath)) return 'OpenCL';
+  if (/metal/i.test(executablePath)) return 'Metal';
+  if (/[-_/\\]cpu[-_/\\]/i.test(executablePath)) return 'CPU';
+  return null;
+}
+
 export default function HomeView({
   config,
   models,
@@ -212,6 +226,8 @@ export default function HomeView({
   const modelsMax = (isRunning && serverStatus?.routerConfig?.modelsMax !== undefined)
     ? serverStatus.routerConfig.modelsMax
     : (config?.routerConfig?.modelsMax ?? 5);
+
+  const backendLabel = useMemo(() => detectBackendLabel(config?.executablePath), [config?.executablePath]);
 
   // 本地每秒计时，基于后端返回的 startTime 实时计算运行时长（后端仅在状态变化时推送，不会持续更新 uptime）
   const [now, setNow] = useState(() => Date.now());
@@ -302,14 +318,36 @@ export default function HomeView({
   // 是否显示已隐藏模型
   const [showHiddenModels, setShowHiddenModels] = useState(false);
 
-  // 隐藏模型数量
-  const hiddenModelsCount = useMemo(() => {
-    return models.filter(m => m.isHidden).length;
-  }, [models]);
+  // 兼容旧后端进程未重启时的前端兜底识别
+  const isMmprojFile = useCallback((m) => Boolean(
+    m?.isMmprojModel || m?.ggufMeta?.architecture === 'clip' || /mmproj/i.test(m?.filename || '')
+  ), []);
 
-  // 根据搜索关键字与隐藏状态过滤模型列表
+  // 隐藏模型数量（排除视觉投影附件）
+  const hiddenModelsCount = useMemo(() => {
+    return models.filter(m => m.isHidden && !isMmprojFile(m)).length;
+  }, [models, isMmprojFile]);
+
+  // 本地可用的视觉投影模型 (mmproj) 列表
+  const localMmprojModels = useMemo(() => {
+    return models.filter(m => isMmprojFile(m) && !m.isBroken);
+  }, [models, isMmprojFile]);
+
+  // 按文件名解析本地视觉投影模型字节数，供显存预估使用
+  const resolveMmprojSizeBytes = useCallback((mmprojFilename) => {
+    if (!mmprojFilename) return 0;
+    const target = String(mmprojFilename).replace(/\\/g, '/').toLowerCase();
+    const base = target.split('/').pop();
+    const found = localMmprojModels.find(m => {
+      const f = String(m.filename || '').replace(/\\/g, '/').toLowerCase();
+      return f === target || f.split('/').pop() === base;
+    });
+    return found?.sizeBytes || 0;
+  }, [localMmprojModels]);
+
+  // 根据搜索关键字与隐藏状态过滤可运行模型列表（视觉投影附件不在左侧作为独立模型启动）
   const filteredModels = useMemo(() => {
-    let list = models;
+    let list = models.filter(m => !isMmprojFile(m));
     if (!showHiddenModels) {
       list = list.filter(m => !m.isHidden);
     }
@@ -318,11 +356,12 @@ export default function HomeView({
     return list.filter(m => 
       m.filename.toLowerCase().includes(q) ||
       m.customName?.toLowerCase().includes(q) ||
+      m.defaultName?.toLowerCase().includes(q) ||
       m.apiAlias?.toLowerCase().includes(q) ||
       (m.family && m.family.toLowerCase().includes(q)) ||
       (m.quant && m.quant.toLowerCase().includes(q))
     );
-  }, [models, modelSearch, showHiddenModels]);
+  }, [models, modelSearch, showHiddenModels, isMmprojFile]);
   const selectableModels = filteredModels.filter(m => !m.isBroken).map(m => m.filename);
   const allVisibleModelsChecked = selectableModels.length > 0 && selectableModels.every(name => checkedModels.includes(name));
 
@@ -354,9 +393,12 @@ export default function HomeView({
 
       // 3. 满上下文显存/内存占用范围筛选
       if (vramFilter !== 'all') {
+        const effectiveMmproj = modelCapabilities.mmproj?.supported ? (params.mmproj || '') : '';
         const vramEst = estimateFullContextVram({
           modelSizeBytes: currentModelObj?.sizeBytes || currentModelObj?.size || 0,
           modelFilename: currentModelObj?.filename || '',
+          mmproj: effectiveMmproj,
+          mmprojSizeBytes: resolveMmprojSizeBytes(effectiveMmproj),
           ...preset.params
         });
         const vramNum = vramEst.totalVramNumber;
@@ -369,19 +411,22 @@ export default function HomeView({
 
       return true;
     });
-  }, [presetList, scopeFilter, ctxFilter, vramFilter, currentModelObj, selectedModel, config?.hideOfficialPresets]);
+  }, [presetList, scopeFilter, ctxFilter, vramFilter, currentModelObj, selectedModel, config?.hideOfficialPresets, modelCapabilities.mmproj?.supported, params.mmproj, resolveMmprojSizeBytes]);
 
   // 当前参数下满上下文显存占用估算
   const currentParamsVram = useMemo(() => {
+    const effectiveMmproj = modelCapabilities.mmproj?.supported ? (params.mmproj || '') : '';
     return estimateFullContextVram({
       modelSizeBytes: currentModelObj?.sizeBytes || currentModelObj?.size || 0,
       modelFilename: currentModelObj?.filename || '',
       numLayers: currentModelObj?.ggufMeta?.blockCount ?? null,
       numKvHeads: currentModelObj?.ggufMeta?.kvHeadCount ?? null,
       headDim: currentModelObj?.ggufMeta?.headDim || 128,
-      ...params
+      ...params,
+      mmproj: effectiveMmproj,
+      mmprojSizeBytes: resolveMmprojSizeBytes(effectiveMmproj)
     });
-  }, [currentModelObj, params]);
+  }, [currentModelObj, params, modelCapabilities.mmproj?.supported, resolveMmprojSizeBytes]);
 
   // Router 模式下所有模型的运行状态映射表
   const routerModelsMap = useMemo(() => {
@@ -437,12 +482,16 @@ export default function HomeView({
       const est = estimateFullContextVram({
         modelSizeBytes: mObj?.sizeBytes || 0,
         modelFilename: item.filename,
-        ...p
+        numLayers: mObj?.ggufMeta?.blockCount ?? null,
+        numKvHeads: mObj?.ggufMeta?.kvHeadCount ?? null,
+        headDim: mObj?.ggufMeta?.headDim || 128,
+        ...p,
+        mmprojSizeBytes: resolveMmprojSizeBytes(p?.mmproj)
       });
       sum += est.totalVramNumber || 0;
     }
     return sum;
-  }, [activeRouterModels, models, getParamsForModel]);
+  }, [activeRouterModels, models, getParamsForModel, resolveMmprojSizeBytes]);
 
   // 勾选模型的合计预估显存
   const checkedModelsTotalVram = useMemo(() => {
@@ -454,12 +503,16 @@ export default function HomeView({
       const est = estimateFullContextVram({
         modelSizeBytes: mObj.sizeBytes || 0,
         modelFilename: fname,
-        ...p
+        numLayers: mObj.ggufMeta?.blockCount ?? null,
+        numKvHeads: mObj.ggufMeta?.kvHeadCount ?? null,
+        headDim: mObj.ggufMeta?.headDim || 128,
+        ...p,
+        mmprojSizeBytes: resolveMmprojSizeBytes(p?.mmproj)
       });
       sum += est.totalVramNumber || 0;
     }
     return sum;
-  }, [checkedModels, models, getParamsForModel]);
+  }, [checkedModels, models, getParamsForModel, resolveMmprojSizeBytes]);
 
   // 检测已加载的当前焦点模型是否被用户修改了启动参数（需要热重载生效）
   const isSelectedModelParamsDirty = useMemo(() => {
@@ -479,6 +532,7 @@ export default function HomeView({
       Boolean(applied.mcpProxy) !== Boolean(effective.mcpProxy) ||
       Boolean(applied.embeddings) !== Boolean(effective.embeddings) ||
       Boolean(applied.reranking) !== Boolean(effective.reranking) ||
+      (applied.mmproj || '').trim() !== (effective.mmproj || '').trim() ||
       (applied.extraArgs || '').trim() !== (effective.extraArgs || '').trim()
     );
   }, [isRouterMode, selectedModelStatus, routerModelsMap, selectedModel, currentModelObj, params]);
@@ -792,6 +846,33 @@ export default function HomeView({
       filename: selectedModel,
       launchParams: cleanParams
     });
+    setDraftParamsByModel(map => {
+      if (!Object.hasOwn(map, selectedModel)) return map;
+      const next = { ...map };
+      delete next[selectedModel];
+      return next;
+    });
+  };
+
+  // 清除当前焦点模型的已记忆专属参数，恢复为推荐默认或全局默认
+  const handleResetModelExclusiveParams = async () => {
+    if (!selectedModel || !onUpdateModelMeta) return;
+    await onUpdateModelMeta({
+      filename: selectedModel,
+      launchParams: null
+    });
+    setDraftParamsByModel(map => {
+      if (!Object.hasOwn(map, selectedModel)) return map;
+      const next = { ...map };
+      delete next[selectedModel];
+      return next;
+    });
+    setPresetByModel(map => {
+      if (!Object.hasOwn(map, selectedModel)) return map;
+      const next = { ...map };
+      delete next[selectedModel];
+      return next;
+    });
   };
 
   const safeConnectHost = (h) => (!h || h === '0.0.0.0' || h === '::') ? '127.0.0.1' : h;
@@ -974,7 +1055,11 @@ export default function HomeView({
                     ? `ROUTER · ${loadedCount}/${modelsMax === 0 ? '∞' : modelsMax} 已加载`
                     : 'SINGLE 单模型'}
                 </span>
-                <span className="badge badge-primary">CUDA 13.3</span>
+                {backendLabel && (
+                  <span className="badge badge-primary" title={config?.executablePath || undefined}>
+                    {backendLabel}
+                  </span>
+                )}
                 {isRunning && runningModelsTotalVram > 0 && (
                   <span className="badge badge-neutral" title="当前所有驻留/加载中模型的满上下文总显存预估">
                     显存占用 ~{runningModelsTotalVram.toFixed(1)} GB
@@ -1476,7 +1561,7 @@ export default function HomeView({
                           wordBreak: 'break-all',
                           lineHeight: '1.35'
                         }}>
-                          <span title={m.filename}>{m.customName || m.filename}</span>
+                          <span title={m.filename}>{m.customName || m.defaultName || m.filename}</span>
                         </div>
                         <div style={{
                           display: 'flex',
@@ -1495,6 +1580,26 @@ export default function HomeView({
                           )}
                           {isEmbed && (
                             <span className="badge badge-purple" style={{ padding: '0px 4px', fontSize: '9px' }}>EMB</span>
+                          )}
+                          {!isRerank && !isEmbed && (getParamsForModel(m.filename)?.mmproj) && (
+                            <span
+                              className="badge badge-emerald"
+                              style={{ padding: '0px 4px', fontSize: '9px', display: 'inline-flex', alignItems: 'center', gap: '2px' }}
+                              title={`已挂载视觉投影: ${getParamsForModel(m.filename).mmproj}`}
+                            >
+                              <ImageIcon size={8} /> VL
+                            </span>
+                          )}
+                          {!isRerank && !isEmbed && !(getParamsForModel(m.filename)?.mmproj) && m.supportsVision && (
+                            <span
+                              className="badge badge-emerald"
+                              style={{ padding: '0px 4px', fontSize: '9px', display: 'inline-flex', alignItems: 'center', gap: '2px' }}
+                              title={m.mmprojFilename
+                                ? `支持图像输入（参照模型收藏库），可在右侧挂载视觉投影: ${m.mmprojFilename}`
+                                : '支持图像输入（参照模型收藏库），可在右侧挂载本地 mmproj 视觉投影文件'}
+                            >
+                              <ImageIcon size={8} /> 支持图像
+                            </span>
                           )}
                           {m.family && <span>· {m.family}</span>}
                         </div>
@@ -1759,10 +1864,16 @@ export default function HomeView({
                 ? (models.find(m => m.filename.toLowerCase() === preset.modelFilename.toLowerCase()) || currentModelObj)
                 : currentModelObj;
 
+              const effectivePresetMmproj = preset.params?.mmproj || (modelCapabilities.mmproj?.supported ? (params.mmproj || '') : '');
               const vramEst = estimateFullContextVram({
                 modelSizeBytes: targetModelForPreset?.sizeBytes || targetModelForPreset?.size || 0,
                 modelFilename: targetModelForPreset?.filename || '',
-                ...preset.params
+                numLayers: targetModelForPreset?.ggufMeta?.blockCount ?? null,
+                numKvHeads: targetModelForPreset?.ggufMeta?.kvHeadCount ?? null,
+                headDim: targetModelForPreset?.ggufMeta?.headDim || 128,
+                ...preset.params,
+                mmproj: effectivePresetMmproj,
+                mmprojSizeBytes: resolveMmprojSizeBytes(effectivePresetMmproj)
               });
 
               return (
@@ -2025,12 +2136,63 @@ export default function HomeView({
         }}>
           {/* 头部标题与模型参数保存 / 另存方案按钮 */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Sliders size={16} style={{ color: 'var(--primary)' }} />
-              <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0 }}>本次启动参数</h3>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+              <Sliders size={16} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+              <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0, whiteSpace: 'nowrap' }}>本次启动参数</h3>
+              {selectedModel && currentModelObj?.launchParams ? (
+                <span
+                  className="badge"
+                  style={{
+                    fontSize: '10px',
+                    padding: '1px 6px',
+                    background: 'rgba(16, 185, 129, 0.14)',
+                    color: 'var(--c-emerald)',
+                    border: '1px solid rgba(16, 185, 129, 0.3)',
+                    whiteSpace: 'nowrap'
+                  }}
+                  title="当前模型已记忆专属启动参数，优先于推荐默认与全局默认"
+                >
+                  已记忆
+                </span>
+              ) : selectedModel && currentModelObj?.recommendedParams ? (
+                <span
+                  className="badge"
+                  style={{
+                    fontSize: '10px',
+                    padding: '1px 6px',
+                    background: 'rgba(14, 165, 233, 0.14)',
+                    color: 'var(--primary)',
+                    border: '1px solid rgba(14, 165, 233, 0.3)',
+                    whiteSpace: 'nowrap'
+                  }}
+                  title="当前已套用该推荐模型的初始化默认参数，可按需微调或记忆保存"
+                >
+                  推荐默认
+                </span>
+              ) : null}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+              {selectedModel && onUpdateModelMeta && currentModelObj?.launchParams && (
+                <button
+                  type="button"
+                  onClick={handleResetModelExclusiveParams}
+                  className="btn btn-ghost"
+                  style={{
+                    fontSize: '11px',
+                    padding: '2px 6px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    border: '1px solid var(--border-color)'
+                  }}
+                  title={currentModelObj?.recommendedParams ? '清除已记忆参数，恢复推荐默认参数' : '清除已记忆参数，恢复跟随全局默认'}
+                >
+                  <RotateCcw size={11} />
+                  恢复默认
+                </button>
+              )}
+
               {selectedModel && onUpdateModelMeta && (
                 <button
                   type="button"
@@ -2428,6 +2590,49 @@ export default function HomeView({
                 </label>
               </div>
 
+              {/* 视觉投影模型 (--mmproj) 挂载选择 */}
+              <div
+                style={{ opacity: modelCapabilities.mmproj?.supported ? 1 : 0.48 }}
+                title={modelCapabilities.mmproj?.reason || '为多模态主力模型挂载本地 mmproj 视觉投影文件，开启图像理解能力'}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                  <label className="input-label" style={{ margin: 0, fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <ImageIcon size={11} style={{ color: 'var(--c-llama-sky)' }} />
+                    <span>视觉投影模型 (--mmproj):</span>
+                  </label>
+                  <span style={{ fontSize: '9.5px', color: 'var(--text-dim)' }}>
+                    {!modelCapabilities.mmproj?.supported
+                      ? '不适用'
+                      : localMmprojModels.length > 0
+                      ? `本地 ${localMmprojModels.length} 个可用`
+                      : '可在收藏库下载'}
+                  </span>
+                </div>
+                <select
+                  value={modelCapabilities.mmproj?.supported ? (params.mmproj || '') : ''}
+                  onChange={(e) => setParams({ ...params, mmproj: e.target.value })}
+                  disabled={isParamLocked || !modelCapabilities.mmproj?.supported}
+                  className="input-select"
+                  style={{
+                    fontSize: '11px',
+                    padding: '4px 6px',
+                    cursor: (isParamLocked || !modelCapabilities.mmproj?.supported) ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  <option value="">不使用（纯文本模式）</option>
+                  {localMmprojModels.map((mm) => (
+                    <option key={mm.filename} value={mm.filename}>
+                      {mm.filename} ({mm.sizeFormatted})
+                    </option>
+                  ))}
+                  {params.mmproj && !localMmprojModels.some(mm => mm.filename === params.mmproj) && (
+                    <option value={params.mmproj}>
+                      {params.mmproj} (本地未找到)
+                    </option>
+                  )}
+                </select>
+              </div>
+
               {/* 附加参数 */}
               <div>
                 <label className="input-label" style={{ marginBottom: '3px', fontSize: '11px' }}>附加参数 (Extra Flags):</label>
@@ -2469,9 +2674,10 @@ export default function HomeView({
                 <span style={{ color: 'var(--text-main)', fontWeight: 600, fontSize: '11px', flexShrink: 0 }}>显存预估:</span>
                 <span
                   style={{ color: 'var(--text-dim)', fontSize: '10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  title={`模型权重: ~${currentParamsVram.modelWeightVram}GB, KV缓存: ~${currentParamsVram.kvCacheVram}GB, CUDA运行时: ~${currentParamsVram.overheadVram}GB${currentParamsVram.isPureCpu || currentParamsVram.isPartialOffload ? `, CPU内存: ~${currentParamsVram.systemRam}GB` : ''}`}
+                  title={`模型权重: ~${currentParamsVram.modelWeightVram}GB, KV缓存: ~${currentParamsVram.kvCacheVram}GB, 计算缓冲: ~${currentParamsVram.computeBufferVram}GB, CUDA运行时: ~${currentParamsVram.overheadVram}GB${currentParamsVram.hasMmproj ? `, 视觉投影(--mmproj): ~${currentParamsVram.mmprojVram}GB (权重 ${currentParamsVram.mmprojWeightVram}G + 视觉缓冲 ${currentParamsVram.mmprojComputeVram}G)` : ''}${currentParamsVram.isPureCpu || currentParamsVram.isPartialOffload ? `, CPU内存: ~${currentParamsVram.systemRam}GB` : ''}`}
                 >
                   W:{currentParamsVram.modelWeightVram}G · KV:{currentParamsVram.kvCacheVram}G
+                  {currentParamsVram.hasMmproj && !currentParamsVram.isPureCpu && ` · VL:${currentParamsVram.mmprojVram}G`}
                   {(currentParamsVram.isPureCpu || currentParamsVram.isPartialOffload) && ` · CPU:${currentParamsVram.systemRam}G`}
                 </span>
               </div>

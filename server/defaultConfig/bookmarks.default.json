@@ -1,82 +1,241 @@
 [
   {
     "id": "bm-1",
-    "name": "Qwen3.8 9B (Q4_K_M)",
-    "repoId": "empero-ai/Qwen3.8-9B-GGUF",
-    "filename": "Qwen3.8-9B-Q4_K_M.gguf",
-    "sourceUrl": "hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf",
-    "description": "通义千问最新架构 9B 量化版，通用中英文能力极强",
+    "name": "unsloth/Qwen3.5-9B-GGUF",
+    "repoId": "unsloth/Qwen3.5-9B-GGUF",
+    "filename": "Qwen3.5-9B-Q4_K_M.gguf",
+    "sourceUrl": "hf download hf://unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf",
+    "description": "Qwen3.5-9B 官方原始权重 Unsloth 量化版，原生多模态视觉与通用中文、编程基准首选",
     "tags": [
       "Qwen",
       "9B",
       "Q4_K_M",
-      "通用问答"
+      "通用基准",
+      "多模态"
     ],
-    "size": "5.38 GB",
-    "addedAt": "2026-08-18T10:00:00.000Z"
+    "category": "chat",
+    "supportsVision": true,
+    "mmprojFilename": "mmproj-F16.gguf",
+    "size": "5.29 GB",
+    "addedAt": "2026-12-28T10:00:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 32768,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": true,
+      "cacheTypeK": "q4_0",
+      "cacheTypeV": "q4_0"
+    }
   },
   {
     "id": "bm-2",
-    "name": "Qwen3.5 9B DeepSeek V4 Flash",
-    "repoId": "Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF",
-    "filename": "Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf",
-    "sourceUrl": "hf download hf://Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF/Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf",
-    "description": "结合 DeepSeek V4 蒸馏增强的超轻量 Flash 版本，推理速度极快",
+    "name": "XxACCOxX/Qwen4-distill-qwen3.5-9b",
+    "repoId": "XxACCOxX/Qwen4-distill-qwen3.5-9b",
+    "filename": "Qwen3.5-9B-distill-r036-Q4_K_M.gguf",
+    "sourceUrl": "hf download hf://XxACCOxX/Qwen4-distill-qwen3.5-9b/Qwen3.5-9B-distill-r036-Q4_K_M.gguf",
+    "description": "基于 Qwen3.5-9B 的新一代 Qwen4 蒸馏版本，适合与原版及 Qwen3.8 蒸馏横向对比",
     "tags": [
       "Qwen",
-      "DeepSeek",
-      "Flash",
-      "极速推理"
+      "9B",
+      "Q4_K_M",
+      "蒸馏尝鲜"
     ],
-    "size": "5.24 GB",
-    "addedAt": "2026-08-18T10:05:00.000Z"
+    "category": "chat",
+    "supportsVision": true,
+    "mmprojFilename": "mmproj-F16.gguf",
+    "size": "5.43 GB",
+    "addedAt": "2026-12-28T10:05:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 32768,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": true,
+      "cacheTypeK": "q4_0",
+      "cacheTypeV": "q4_0"
+    }
   },
   {
     "id": "bm-3",
-    "name": "Qwen3.8 9B Heretic Uncensored",
-    "repoId": "saga404/Qwen3.8-9B-heretic-uncensored-Q5_0-GGUF",
-    "filename": "qwen3.8-9b-heretic-uncensored-q5_0.gguf",
-    "sourceUrl": "hf download hf://saga404/Qwen3.8-9B-heretic-uncensored-Q5_0-GGUF/qwen3.8-9b-heretic-uncensored-q5_0.gguf",
-    "description": "高精度 Q5_0 解除对齐限制版本，适合自由创作与无审查对话",
+    "name": "empero-ai/Qwen3.8-9B-GGUF",
+    "repoId": "empero-ai/Qwen3.8-9B-GGUF",
+    "filename": "Qwen3.8-9B-Q4_K_M.gguf",
+    "sourceUrl": "hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf",
+    "description": "Qwen3.8-9B 综合推理量化版，兼顾通用问答、数学与编程能力",
     "tags": [
       "Qwen",
-      "Uncensored",
-      "Q5_0",
-      "自由创作"
+      "9B",
+      "Q4_K_M",
+      "综合推理"
     ],
-    "size": "5.87 GB",
-    "addedAt": "2026-08-18T10:10:00.000Z"
+    "category": "chat",
+    "supportsVision": false,
+    "size": "5.38 GB",
+    "addedAt": "2026-12-28T10:10:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 32768,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": true,
+      "cacheTypeK": "q4_0",
+      "cacheTypeV": "q4_0"
+    }
   },
   {
     "id": "bm-4",
-    "name": "Qwen2.5-Coder 7B Instruct (Q4_K_M)",
-    "repoId": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-    "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
-    "sourceUrl": "hf download hf://Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
-    "description": "顶级代码大模型，针对代码重构、生成与 Debug 深度优化",
+    "name": "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",
+    "repoId": "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",
+    "filename": "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+    "sourceUrl": "hf download hf://HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+    "description": "Qwen3.5-9B 解除限制版本，适合自由创作与无审查对话测试",
     "tags": [
-      "Coder",
-      "代码生成",
-      "7B",
-      "Q4_K_M"
+      "Qwen",
+      "9B",
+      "Uncensored",
+      "自由创作"
     ],
-    "size": "4.36 GB",
-    "addedAt": "2026-08-18T10:15:00.000Z"
+    "category": "chat",
+    "supportsVision": true,
+    "mmprojFilename": "mmproj-F16.gguf",
+    "size": "5.24 GB",
+    "addedAt": "2026-12-28T10:20:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 32768,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": true,
+      "cacheTypeK": "q4_0",
+      "cacheTypeV": "q4_0"
+    }
   },
   {
     "id": "bm-5",
-    "name": "Qwen2.5-Coder 7B Instruct (Q5_K_M)",
-    "repoId": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-    "filename": "qwen2.5-coder-7b-instruct-q5_k_m.gguf",
-    "sourceUrl": "hf download hf://Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/qwen2.5-coder-7b-instruct-q5_k_m.gguf",
-    "description": "更高精度的代码模型版本，注意力感知更敏锐",
+    "name": "Qwen/Qwen3-Embedding-8B-GGUF",
+    "repoId": "Qwen/Qwen3-Embedding-8B-GGUF",
+    "filename": "Qwen3-Embedding-8B-Q4_K_M.gguf",
+    "sourceUrl": "hf download hf://Qwen/Qwen3-Embedding-8B-GGUF/Qwen3-Embedding-8B-Q4_K_M.gguf",
+    "description": "官方原厂 8B 顶级多语言与代码向量嵌入模型，适合独享 GPU 构建高质量 RAG 知识库",
     "tags": [
-      "Coder",
-      "高精度",
-      "7B",
-      "Q5_K_M"
+      "RAG",
+      "Embedding",
+      "Qwen3",
+      "8B",
+      "Q4_K_M"
     ],
-    "size": "5.07 GB",
-    "addedAt": "2026-08-18T10:20:00.000Z"
+    "category": "embedding",
+    "supportsVision": false,
+    "size": "4.36 GB",
+    "addedAt": "2026-12-28T10:35:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 8192,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": false,
+      "embeddings": true
+    }
+  },
+  {
+    "id": "bm-6",
+    "name": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+    "repoId": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+    "filename": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "sourceUrl": "hf download hf://Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "description": "官方原厂 0.6B 轻量向量嵌入模型，体积仅 610 MB，可与 9B 对话模型并行常驻 8GB 显存",
+    "tags": [
+      "RAG",
+      "Embedding",
+      "Qwen3",
+      "0.6B",
+      "Q8_0"
+    ],
+    "category": "embedding",
+    "supportsVision": false,
+    "size": "610 MB",
+    "addedAt": "2026-12-28T10:40:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 8192,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": false,
+      "embeddings": true
+    }
+  },
+  {
+    "id": "bm-7",
+    "name": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+    "repoId": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+    "filename": "qwen3-reranker-0.6b-q8_0.gguf",
+    "sourceUrl": "hf download hf://ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf",
+    "description": "llama.cpp 官方团队（ggml-org）转换维护的 0.6B 精排模型，支持长上下文并与 9B 主模型同驻",
+    "tags": [
+      "RAG",
+      "Rerank",
+      "Qwen3",
+      "0.6B",
+      "Q8_0"
+    ],
+    "category": "rerank",
+    "supportsVision": false,
+    "size": "610 MB",
+    "addedAt": "2026-12-28T10:45:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 8192,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": false,
+      "reranking": true
+    }
+  },
+  {
+    "id": "bm-8",
+    "name": "gpustack/gte-multilingual-reranker-base-GGUF",
+    "repoId": "gpustack/gte-multilingual-reranker-base-GGUF",
+    "filename": "gte-multilingual-reranker-base-Q8_0.gguf",
+    "sourceUrl": "hf download hf://gpustack/gte-multilingual-reranker-base-GGUF/gte-multilingual-reranker-base-Q8_0.gguf",
+    "description": "阿里通义 306M 原生交叉编码精排模型，仅 317 MB 支持 8K，中文与代码精排极轻极稳",
+    "tags": [
+      "RAG",
+      "Cross-Encoder",
+      "Rerank",
+      "GTE",
+      "Q8_0"
+    ],
+    "category": "rerank",
+    "supportsVision": false,
+    "size": "317 MB",
+    "addedAt": "2026-12-28T10:50:00.000Z",
+    "recommendedParams": {
+      "nGpuLayers": 99,
+      "ctxSize": 8192,
+      "batchSize": 2048,
+      "parallel": 1,
+      "flashAttn": false,
+      "reranking": true
+    }
+  },
+  {
+    "id": "bm-9",
+    "name": "unsloth/Qwen3.5-9B-GGUF (视觉投影 mmproj-F16)",
+    "repoId": "unsloth/Qwen3.5-9B-GGUF",
+    "filename": "mmproj-F16.gguf",
+    "sourceUrl": "hf download hf://unsloth/Qwen3.5-9B-GGUF/mmproj-F16.gguf",
+    "description": "Qwen3.5-9B 官方多模态视觉投影模型（F16 精度），在主力模型启动参数中挂载 --mmproj 后即可开启识图理解",
+    "tags": [
+      "Qwen3.5",
+      "Vision",
+      "mmproj",
+      "F16",
+      "视觉投影"
+    ],
+    "category": "mmproj",
+    "supportsVision": false,
+    "size": "876 MB",
+    "addedAt": "2026-12-28T10:55:00.000Z"
   }
 ]
