@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "test:coverage": "node --experimental-test-coverage --test-coverage-include=\"server/*.js\" --test-coverage-include=\"server/*.mjs\" --test-coverage-include=\"src/utils/*.js\" --test-coverage-exclude=\"**/*.test.*\" --test",
     "test:llama": "node --test scripts/verifyLlama.mjs",
     "test:gpu": "node --test scripts/verifyGpu.mjs",
     "test:stress": "node --test scripts/verifyStress.mjs",

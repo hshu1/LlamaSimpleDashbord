@@ -1,10 +1,16 @@
 name: Windows
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -12,8 +18,65 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm test
+      - name: Check JavaScript syntax
+        run: |
+          Get-ChildItem server,scripts,packaging,src/utils -Recurse -File -Include *.js,*.mjs | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Tests and coverage
+        run: |
+          npm run test:coverage -- --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=tests.xml | Tee-Object -FilePath tests.txt
+          $code = $LASTEXITCODE
+          "### Node.js 24 · $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "    Tests and coverage (lines / branches / functions)" >> $env:GITHUB_STEP_SUMMARY
+          Get-Content tests.txt | Where-Object { $_ -match '^[^a-zA-Z]*(tests|pass|fail|skipped) [0-9]+$|all files\s+\|' } | ForEach-Object {
+            "    $_" >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: |
+            tests.xml
+            tests.txt
+          retention-days: 14
+          if-no-files-found: warn
       - run: npm run build
       - name: Compile launcher
         run: |
           & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$env:RUNNER_TEMP\Launcher.exe" packaging\Launcher.cs
+
+  portable:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - name: Build and smoke-test portable ZIP
+        run: |
+          npm run release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $zip = @(Get-ChildItem release -Filter '*.zip' -File)
+          if ($zip.Count -ne 1) { throw 'Expected one portable ZIP' }
+          $hash = (Get-FileHash -LiteralPath $zip[0].FullName -Algorithm SHA256).Hash
+          "$hash  $($zip[0].Name)" | Set-Content release/SHA256SUMS.txt -Encoding ascii
+          "### Portable smoke test passed" >> $env:GITHUB_STEP_SUMMARY
+          "    $hash  $($zip[0].Name)" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-portable
+          path: |
+            release/*.zip
+            release/SHA256SUMS.txt
+          retention-days: 14
