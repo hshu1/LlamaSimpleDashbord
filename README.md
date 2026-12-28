@@ -16,8 +16,8 @@
 
 | 项目 | 实测结果 |
 |---|---|
-| [自动化测试](doc/verification/README.md) | `2355982` · 65 通过，0 失败 |
-| [HTTP 集成](server/httpApi.test.js) | b9994、b13739、b13740 各 10/10 |
+| [自动化测试](doc/verification/README.md) | `8ac12e1` · 72 通过，0 失败 |
+| [HTTP 集成](server/httpApi.test.js) | b9994、b13739、b13740 各 13/13 |
 | [RTX 5060 Laptop 8 GB](doc/verification/gpu.md) | 31,749 输入 token，整卡采样 6,600 MiB |
 | [Router](doc/verification/gpu.md#切换与双驻留) | 12/12 次切换，双驻留退出后回到 493 MiB |
 | [界面回归](scripts/panels.test.mjs) | Chrome 对照 11 个状态，DOM 一致 |
