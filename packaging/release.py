@@ -24,9 +24,11 @@
   4. 运行时数据目录（config/、logs/、models/）：首次启动时自动创建，不随包分发。
 =======================================================
 """
+import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -36,6 +38,100 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'release'
 APP = 'LlamaSimpleDashboard'
+VERSION_RE = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$')
+
+
+def normalize_version(raw):
+    text = (raw or '').strip()
+    match = VERSION_RE.match(text)
+    if not match:
+        raise ValueError(f'无效版本号: {raw}（期望格式如 1.2.0 或 1.2.0-muti）')
+    return f'{match.group(1)}.{match.group(2)}.{match.group(3)}{match.group(4) or ""}'
+
+
+def bump_version(base, part):
+    match = VERSION_RE.match((base or '').strip())
+    if not match:
+        raise ValueError(f'无法基于版本号 {base} 递增')
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    suffix = match.group(4) or ''
+    if part == 'major':
+        major, minor, patch = major + 1, 0, 0
+    elif part == 'minor':
+        minor, patch = minor + 1, 0
+    elif part == 'patch':
+        patch += 1
+    else:
+        raise ValueError(f'不支持的递增类型: {part}')
+    return f'{major}.{minor}.{patch}{suffix}'
+
+
+def run_git(*args):
+    proc = subprocess.run(
+        ['git', *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding='utf-8'
+    )
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip()
+
+
+def read_pkg_version():
+    return json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))['version']
+
+
+def resolve_version(args):
+    if args.version:
+        return normalize_version(args.version), 'cli'
+    exact_tag = run_git('describe', '--tags', '--exact-match', 'HEAD')
+    latest_tag = exact_tag or run_git('describe', '--tags', '--abbrev=0')
+    if args.bump:
+        if latest_tag and VERSION_RE.match(latest_tag):
+            base = normalize_version(latest_tag)
+            source = f'bump({args.bump}) from tag {latest_tag}'
+        else:
+            base = normalize_version(read_pkg_version())
+            source = f'bump({args.bump}) from package.json'
+        return bump_version(base, args.bump), source
+    if exact_tag and VERSION_RE.match(exact_tag):
+        return normalize_version(exact_tag), f'git tag {exact_tag}'
+    if latest_tag and VERSION_RE.match(latest_tag):
+        return normalize_version(latest_tag), f'latest git tag {latest_tag}'
+    return normalize_version(read_pkg_version()), 'package.json'
+
+
+def update_json_version(path, version, update_lock_root=False):
+    raw = path.read_text(encoding='utf-8')
+    updated, count = re.subn(
+        r'("version"\s*:\s*")[^"]*(")',
+        rf'\g<1>{version}\g<2>',
+        raw,
+        count=1
+    )
+    if count != 1:
+        raise ValueError(f'无法在 {path} 中更新 version 字段')
+    if update_lock_root:
+        updated, lock_count = re.subn(
+            r'(""\s*:\s*\{[^{}]*?"version"\s*:\s*")[^"]*(")',
+            rf'\g<1>{version}\g<2>',
+            updated,
+            count=1,
+            flags=re.DOTALL
+        )
+        if lock_count != 1:
+            raise ValueError(f'无法在 {path} 的 packages[""] 中更新 version 字段')
+    if updated != raw:
+        path.write_text(updated, encoding='utf-8')
+
+
+def sync_package_versions(version):
+    update_json_version(ROOT / 'package.json', version)
+    lock_path = ROOT / 'package-lock.json'
+    if lock_path.exists():
+        update_json_version(lock_path, version, update_lock_root=True)
 
 
 def copy(src, dest):
@@ -43,7 +139,7 @@ def copy(src, dest):
     shutil.copyfile(src, dest)
 
 
-def assemble(base):
+def assemble(base, version):
     app = base/'app'
     framework = Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319'
     compiler = framework/'csc.exe'
@@ -58,6 +154,7 @@ def assemble(base):
                  'server/windowsPicker.ps1',
                  'server/defaultConfig/config.default.json', 'server/defaultConfig/bookmarks.default.json']:
         copy(ROOT/name, app/name)
+    update_json_version(app/'package.json', version)
     for pattern in ('*.js', '*.mjs'):
         for file in Path('server').glob(pattern):
             if not file.name.endswith(('.test.js', '.test.mjs')):
@@ -108,16 +205,37 @@ def archive(base, edition, version):
     print(OUT/name, flush=True)
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description='Build Windows x64 portable Lite package.')
+    parser.add_argument('--version', help='显式指定版本号（如 1.2.0 或 1.2.0-muti，可带 v 前缀）')
+    parser.add_argument('--bump', choices=('patch', 'minor', 'major'),
+                        help='基于最新 Git Tag 自动递增版本号（保留 -muti 等后缀）')
+    parser.add_argument('--sync-pkg', action='store_true',
+                        help='将解析后的版本号同步写回 package.json 和 package-lock.json')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='仅预览版本号和输出文件名，不修改文件或打包')
+    return parser.parse_args()
+
+
 def main():
     os.chdir(ROOT)
+    args = parse_args()
+    version, source = resolve_version(args)
+    archive_name = f'{APP}-v{version}-Lite-win-x64.zip'
+    print(f'Release version: {version} (source: {source})', flush=True)
+    print(f'Target archive:  {OUT / archive_name}', flush=True)
+    if args.dry_run:
+        return
+    if args.sync_pkg:
+        sync_package_versions(version)
+        print('Synced version to package.json and package-lock.json', flush=True)
     subprocess.run(['node', '-e', "require('node:sqlite'); if(process.arch !== 'x64') process.exit(1)"], check=True)
     subprocess.run(['npm.cmd', 'run', 'build'], check=True, env={**os.environ, 'NODE_ENV': 'production'})
     OUT.mkdir(exist_ok=True)
-    version = json.loads(Path('package.json').read_text())['version']
     with tempfile.TemporaryDirectory(dir=OUT) as staging:
         base = Path(staging)/APP
         base.mkdir()
-        assemble(base)
+        assemble(base, version)
         archive(base, 'Lite', version)
 
 

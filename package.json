@@ -1,6 +1,6 @@
 {
   "name": "lamma-manage",
-  "version": "1.0.0",
+  "version": "1.2.0-muti",
   "description": "Llama.cpp WebUI Console & HuggingFace Model Manager",
   "license": "MIT",
   "type": "module",
@@ -14,6 +14,9 @@
     "start": "node server/index.js",
     "build": "node packaging/frontend.mjs",
     "release": "python -P packaging/release.py",
+    "release:patch": "python -P packaging/release.py --bump patch --sync-pkg",
+    "release:minor": "python -P packaging/release.py --bump minor --sync-pkg",
+    "release:major": "python -P packaging/release.py --bump major --sync-pkg",
     "preview": "vite preview"
   },
   "dependencies": {
