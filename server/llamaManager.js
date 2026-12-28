@@ -319,7 +319,9 @@ export class LlamaManager extends EventEmitter {
           : {}
       }, (res) => {
         let raw = '';
-        res.on('data', (chunk) => { raw += chunk.toString('utf8'); });
+        res.setEncoding('utf8');
+        res.on('data', chunk => { raw += chunk; });
+        res.on('error', reject);
         res.on('end', () => {
           let parsed = null;
           try {

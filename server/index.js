@@ -526,10 +526,12 @@ app.delete('/api/models/:filename', async (req, res) => {
 // 更新模型元数据（隐藏状态、标记失效、别名备注等）
 app.post('/api/models/meta', async (req, res) => {
   try {
-    const { filename, isHidden, isBroken, customName, description, tags, launchParams } = req.body || {};
-    if (!filename) {
+    const { filename, isHidden, isBroken, customName, description, tags, launchParams: requested } = req.body || {};
+    if (typeof filename !== 'string' || !filename.trim()) {
       return res.status(400).json({ success: false, error: '请指定模型文件名' });
     }
+    // 省略保留已有参数，显式 null 才清除。
+    const launchParams = requested === null ? null : normalizeRequestedContext(requested);
     const { config } = getEffectiveConfig();
     const { apiAlias } = req.body;
     if (customName !== undefined && (typeof customName !== 'string' || customName.trim().length > 128)) {
@@ -559,7 +561,7 @@ app.post('/api/models/meta', async (req, res) => {
       models: result.models || []
     });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(e.statusCode || 500).json({ success: false, error: e.message });
   }
 });
 

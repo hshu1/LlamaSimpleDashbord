@@ -353,6 +353,7 @@ export default function App() {
   const handleUpdateModelMeta = async (payload) => {
     try {
       const res = await api.saveModelMeta(payload);
+      if (res.success === false) throw new Error(res.error || '模型信息未保存');
       if (res.success && res.models) {
         setModels(res.models);
       } else {
@@ -380,6 +381,7 @@ export default function App() {
     } catch (e) {
       if (payload.apiAlias !== undefined) throw e;
       addToast({ type: 'error', title: '更新失败', message: e.message });
+      return false;
     }
   };
 

@@ -51,7 +51,6 @@ export default function HomeView({
   const [presetResult, setPresetResult] = useState(null);
   const [presetRevision, setPresetRevision] = useState(0);
   const presetList = presetResult?.model === selectedModel ? presetResult.presets : DEFAULT_PRESETS;
-  const [presetByModel, setPresetByModel] = useState({});
 
   // 预设弹窗、删除弹窗与重置管理弹窗
   const [isPresetModalOpen, setIsPresetModalOpen] = useState(false);
@@ -75,7 +74,7 @@ export default function HomeView({
   }, [models, config?.launchParams]);
 
   const getParamsForModel = useCallback(filename => Object.hasOwn(draftParamsByModel, filename)
-    ? draftParamsByModel[filename] : resolveParamsForModel(filename), [draftParamsByModel, resolveParamsForModel]);
+    ? draftParamsByModel[filename].params : resolveParamsForModel(filename), [draftParamsByModel, resolveParamsForModel]);
   const params = useMemo(() => getParamsForModel(selectedModel), [getParamsForModel, selectedModel]);
 
   // 当前焦点模型的参数支持能力（驱动不支持项置灰禁用与提示）
@@ -84,16 +83,14 @@ export default function HomeView({
     [currentModelObj, selectedModel, params.flashAttn]
   );
 
-  const hasDraft = Object.hasOwn(draftParamsByModel, selectedModel);
-  const selectedPresetId = hasDraft ? presetByModel[selectedModel] : null;
+  const selectedPresetId = draftParamsByModel[selectedModel]?.presetId ?? null;
 
   // 包装 setParams：同步更新当前焦点模型的独立草稿参数
   const setParams = useCallback((nextOrUpdater, presetId = null) => {
-    setPresetByModel(map => ({ ...map, [selectedModel]: presetId }));
     setDraftParamsByModel(map => {
-      const previous = Object.hasOwn(map, selectedModel) ? map[selectedModel] : resolveParamsForModel(selectedModel);
+      const previous = Object.hasOwn(map, selectedModel) ? map[selectedModel].params : resolveParamsForModel(selectedModel);
       const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(previous) : nextOrUpdater;
-      return { ...map, [selectedModel]: next };
+      return { ...map, [selectedModel]: { params: next, presetId } };
     });
   }, [selectedModel, resolveParamsForModel]);
 
@@ -483,42 +480,27 @@ export default function HomeView({
     }
   };
 
-  // 单独保存当前焦点模型的专属启动参数到 SQLite（方便预先配好多个模型再批量启动）
-  const handleSaveModelExclusiveParams = async () => {
-    if (!selectedModel || !onUpdateModelMeta) return;
-    const cleanParams = normalizeLoadParams(params, selectedModel);
-    if (!cleanParams) return;
-    await onUpdateModelMeta({
-      filename: selectedModel,
-      launchParams: cleanParams
-    });
+  // 请求返回时，用户可能已切换模型或继续编辑。只清理本次提交的草稿。
+  const persistModelParams = async launchParams => {
+    const submitted = draftParamsByModel[selectedModel];
+    const saved = await onUpdateModelMeta({ filename: selectedModel, launchParams });
+    if (saved === false) return;
     setDraftParamsByModel(map => {
-      if (!Object.hasOwn(map, selectedModel)) return map;
+      if (!submitted || map[selectedModel] !== submitted) return map;
       const next = { ...map };
       delete next[selectedModel];
       return next;
     });
   };
 
-  // 清除当前焦点模型的已记忆专属参数，恢复为推荐默认或全局默认
-  const handleResetModelExclusiveParams = async () => {
+  const handleSaveModelExclusiveParams = () => {
     if (!selectedModel || !onUpdateModelMeta) return;
-    await onUpdateModelMeta({
-      filename: selectedModel,
-      launchParams: null
-    });
-    setDraftParamsByModel(map => {
-      if (!Object.hasOwn(map, selectedModel)) return map;
-      const next = { ...map };
-      delete next[selectedModel];
-      return next;
-    });
-    setPresetByModel(map => {
-      if (!Object.hasOwn(map, selectedModel)) return map;
-      const next = { ...map };
-      delete next[selectedModel];
-      return next;
-    });
+    const cleanParams = normalizeLoadParams(params, selectedModel);
+    if (cleanParams) return persistModelParams(cleanParams);
+  };
+
+  const handleResetModelExclusiveParams = () => {
+    if (selectedModel && onUpdateModelMeta) return persistModelParams(null);
   };
 
   const runtime = {

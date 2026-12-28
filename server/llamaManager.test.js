@@ -102,3 +102,21 @@ test('unload accepts a confirmed transition after a transient poll error', async
   assert.deepEqual(result.unloaded, ['a']);
   assert.equal(responses.length, 0);
 });
+
+test('router JSON preserves Chinese model names split across network chunks', async t => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const payload = Buffer.from(JSON.stringify({ data: [{ id: '模型一', status: { value: 'loaded' } }] }));
+  const split = payload.indexOf('模') + 1;
+  const server = createServer((req, res) => {
+    res.write(payload.subarray(0, split));
+    setTimeout(() => res.end(payload.subarray(split)), 30);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const manager = activeRouter();
+  manager.port = server.address().port;
+  const models = await manager.syncRouterModels({ requireFresh: true });
+  assert.equal(models[0].id, '模型一');
+});

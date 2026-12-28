@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
+import http from 'node:http';
+import { readChatStream } from '../src/chatStream.js';
 import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -85,6 +87,93 @@ test('dashboard HTTP with isolated SQLite, models and download queue', async t =
     await api('server/stop', {});
     await api('test-chat', { messages: [] }, 503);
     assert.deepEqual((await api('config')).config, before);
+  });
+  await t.test('invalid model settings cannot clear saved parameters, explicit null resets them', async () => {
+    const filename = 'draft.gguf';
+    const file = path.join(modelsPath, filename);
+    fs.writeFileSync(file, 'fixture');
+    try {
+      const launchParams = { ctxSize: 8192, nGpuLayers: 0, extraArgs: '--example' };
+      await api('models/meta', { filename, launchParams });
+      for (const invalid of ['invalid', [], { ctxSize: 0 }, { ctxSize: 10000001 }]) {
+        await api('models/meta', { filename, launchParams: invalid }, 400);
+      }
+      const edited = await api('models/meta', { filename, customName: '改名' });
+      assert.deepEqual(edited.models[0].launchParams, launchParams);
+      const reset = await api('models/meta', { filename, launchParams: null });
+      assert.equal(reset.models[0].launchParams, null);
+      assert.equal(reset.models[0].customName, '改名');
+    } finally {
+      fs.unlinkSync(file);
+    }
+  });
+  await t.test('chat proxy selects the loaded chat alias and releases an open stream at DONE', { timeout: 8000 }, async t => {
+    const { llamaManager } = await load('llamaManager.js');
+    const closed = Promise.withResolvers();
+    let payload;
+    const upstream = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      payload = JSON.parse(Buffer.concat(chunks));
+      res.once('close', closed.resolve);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"你好"}}]}\n\ndata: [DONE]\n\n');
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    t.after(() => {
+      upstream.close();
+      upstream.closeAllConnections();
+    });
+    t.mock.method(llamaManager, 'getStatus', () => ({
+      status: 'RUNNING', mode: 'router', host: '0.0.0.0', port: upstream.address().port,
+      loadedModels: [{ id: 'vector', params: { embeddings: true } }, { id: 'chat' }]
+    }));
+    const response = await fetch(origin + '/api/test-chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: '你好' }],
+        chat_template_kwargs: { enable_thinking: false } }), signal: AbortSignal.timeout(5000)
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await readChatStream(response.body, () => {})).content, '你好');
+    assert.equal(payload.model, 'chat');
+    assert.equal(payload.messages[0].content, '你好');
+    assert.equal(payload.chat_template_kwargs.enable_thinking, false);
+    await closed.promise;
+  });
+  await t.test('SSE sends initial status and releases every listener after cancellation', { timeout: 8000 }, async () => {
+    const { llamaManager } = await load('llamaManager.js');
+    const { hfDownloader } = await load('hfDownloader.js');
+    const counts = () => [
+      ...['log', 'logs_cleared', 'status_change'].map(name => llamaManager.listenerCount(name)),
+      ...['download_progress', 'download_started', 'download_updated', 'download_completed']
+        .map(name => hfDownloader.listenerCount(name))
+    ];
+    const before = counts();
+    const res = await fetch(origin + '/api/events', { signal: AbortSignal.timeout(5000) });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let data = '';
+    async function next() {
+      while (!data.includes('\n\n')) {
+        const chunk = await reader.read();
+        assert.ok(!chunk.done);
+        data += chunk.value;
+      }
+      const boundary = data.indexOf('\n\n');
+      const event = data.slice(0, boundary);
+      data = data.slice(boundary + 2);
+      return event;
+    }
+    try {
+      assert.match(await next(), /^event: status\ndata: .*"STOPPED"/);
+      assert.deepEqual(counts(), before.map(n => n + 1));
+      await api('server/logs/clear', {});
+      assert.equal(await next(), 'event: logs_cleared\ndata: null');
+    } finally {
+      await reader.cancel();
+    }
+    for (let i = 0; i < 100 && counts()[0] !== before[0]; i++) await delay(20);
+    assert.deepEqual(counts(), before);
   });
   await t.test('environment request validation, model and queue listing', async () => {
     await api('environment/check', { tag: 'invalid' }, 400);

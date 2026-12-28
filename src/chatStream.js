@@ -5,27 +5,34 @@ export async function readChatStream(body, onProgress) {
   let reasoningChars = 0;
   let finishReason;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += value || '';
-    const lines = buffer.split('\n');
-    buffer = done ? '' : lines.pop();
-    for (const line of lines) {
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === '[DONE]') continue;
-      const event = JSON.parse(data);
-      if (event.error) throw new Error(event.error.message || event.error);
-      const choice = event.choices?.[0];
-      if (!choice) continue;
-      finishReason = choice.finish_reason ?? finishReason;
-      const delta = choice.delta;
-      if (!delta?.content && !delta?.reasoning_content) continue;
-      content += delta.content || '';
-      reasoningChars += delta.reasoning_content?.length || 0;
-      onProgress({ content, reasoningChars });
+  try {
+    read: while (true) {
+      const { done, value } = await reader.read();
+      buffer += value || '';
+      const lines = buffer.split('\n');
+      buffer = done ? '' : lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') break read;
+        if (!data) continue;
+        const event = JSON.parse(data);
+        if (event.error) throw new Error(event.error.message || event.error);
+        const choice = event.choices?.[0];
+        if (!choice) continue;
+        finishReason = choice.finish_reason ?? finishReason;
+        const delta = choice.delta;
+        if (!delta?.content && !delta?.reasoning_content) continue;
+        content += delta.content || '';
+        reasoningChars += delta.reasoning_content?.length || 0;
+        onProgress({ content, reasoningChars });
+      }
+      if (done) break;
     }
-    if (done) break;
+  } finally {
+    // 收到结束标记或解析失败时，不再等待上游主动关闭连接。
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 
   let notice = '';
