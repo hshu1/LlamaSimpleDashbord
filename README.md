@@ -122,7 +122,9 @@ Llama.cpp 调度控制台适合以下场景：
 
 ### 准备推理引擎与模型
 
-- 在「系统设置 -> 运行环境与目录」点击「环境检测」，仅在本地校验现有 `llama-server.exe --version` 与硬件环境。
+- 在「系统设置 -> 运行环境与目录」点击「环境检测」，展开「详情」查看本机硬件、`llama-server.exe --version` 的构建标签和 `--help` 列出的参数。检测无需下载模型。
+- Router 启动及加载前检查 `--models-preset`、`--models-max`。关闭按需加载或设置正数空闲休眠时间时，还会检查对应的 `--no-models-autoload`、`--sleep-idle-seconds`。已识别的帮助信息缺少所需参数时，接口返回 400 并列出缺项，保留原配置。可选择兼容引擎或单模型模式。帮助不可识别时保留原启动行为。
+- 参数检查不保证特定模型、INI 字段或驱动兼容。结果仅缓存在进程内，替换程序后可再次点击「环境检测」强制刷新。
 - 缺少引擎时点击「安装 llama.cpp」，控制台将按驱动支持的最高 CUDA 版本下载官方包、校验 SHA-256 并解压至 `bin/llama-runtime/`；若无可用 NVIDIA 驱动或为 ARM64 设备，则安装纯 CPU 版。
 - 如无法访问 GitHub，可在其他设备下载并解压官方发行包及配套 CUDA 运行库，复制到本机后手动选择 `llama-server.exe` 保存即可。
 - 支持通过命令行脚本独立初始化环境：`npm run setup -- --cuda cpu`（或 `node scripts/setup_env.mjs`）。
@@ -183,6 +185,19 @@ Get-ChildItem .\config\backups\*.db
 ```
 
 恢复会用快照替换整个数据库。工具先校验备份，并为现有非空库生成 `restore-*.db`，需要撤销时可用同一命令恢复它。若现有库已损坏且无法备份，工具会停止，保留原文件。恢复旧结构后，新版下次启动会重新迁移。请勿单独替换主库或删除 WAL 文件。
+
+### HTTP API 集成测试
+
+`npm test` 会在临时目录启动真实控制台，使用独立 SQLite、下载队列和随机回环端口。默认不要求推理引擎。可在 PowerShell 中按需增加实机验收。
+
+```powershell
+$env:LLAMA_HTTP_TEST_EXE = 'D:\llama.cpp\llama-server.exe'
+# 仅检查版本和参数时，省略下一行。完整测试会复制一份模型，需要相应的磁盘空间。
+$env:LLAMA_HTTP_TEST_MODEL = 'D:\models\bge-m3-Q8_0.gguf'
+node --test server/httpApi.test.js
+```
+
+完整测试使用模型副本，经过控制台 API 设置别名、启动 Router、加载、卸载和停止。环境变量在当前 PowerShell 会话内持续生效，后续 `npm test` 也会执行实机检查。
 
 ### Windows 真实进程测试
 

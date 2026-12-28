@@ -300,10 +300,13 @@ export async function getLocalModels(modelsDir) {
 }
 
 export function localModelFilename(modelsDir, filename) {
+  if (typeof filename !== 'string' || !filename.trim()) {
+    throw Object.assign(new Error('请指定有效的模型文件名'), { statusCode: 400 });
+  }
   const root = path.resolve(modelsDir);
   const relative = path.relative(root, path.resolve(root, filename));
   if (!relative || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !relative.toLowerCase().endsWith('.gguf')) {
-    throw new Error('模型文件必须位于模型目录内');
+    throw Object.assign(new Error('模型文件必须位于模型目录内'), { statusCode: 400 });
   }
   return relative.split(path.sep).join('/');
 }

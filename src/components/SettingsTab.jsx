@@ -37,6 +37,8 @@ function EnvironmentSummary({ result, hasRuntime }) {
     .replace(/^NVIDIA (GeForce )?/, '').replace(/ Laptop GPU$/, ' Laptop');
   const runtime = backend?.runtime || label;
   const cpuOnly = !hasRuntime && backend?.verified && !device;
+  const routerWarning = result.compatibility?.router === 'unsupported';
+  const StatusIcon = routerWarning ? AlertCircle : CheckCircle2;
   const summary = [
     cpuOnly ? 'CPU 模式' : device || hardware?.cards?.[0]?.name || 'llama-server ' + result.version,
     runtime,
@@ -44,13 +46,14 @@ function EnvironmentSummary({ result, hasRuntime }) {
   ].filter(Boolean).join(' · ');
   return (
     <span role="status" style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
-      <CheckCircle2 size={15} style={{ color: cpuOnly ? '#d99b22' : 'var(--c-emerald)', flexShrink: 0 }} />
-      <span>{result.installed ? '已安装' : '检测通过'} · {summary}</span>
+      <StatusIcon size={15} style={{ color: cpuOnly || routerWarning ? '#d99b22' : 'var(--c-emerald)', flexShrink: 0 }} />
+      <span>{routerWarning ? '缺少路由参数，请查看详情' : result.installed ? '已安装' : '检测通过'} · {summary}</span>
     </span>
   );
 }
 
 function EnvironmentDetails({ result }) {
+  const compatibility = result.compatibility;
   const { hardware, backend, label, available, reason } = result;
   if (!hardware) return null;
   const hasDevices = backend?.devices.length > 0;
@@ -60,6 +63,11 @@ function EnvironmentDetails({ result }) {
     : backend?.verified ? 'CPU' : '版本类型未知');
   const rows = [
     result.version && ['llama-server', result.version],
+    result.buildTag && ['构建标签', result.buildTag],
+    compatibility && ['多模型路由参数', compatibility.router === 'supported' ? '已识别预设文件与驻留数量参数'
+      : compatibility.router === 'unsupported' ? '缺少 ' + compatibility.missing.join('、') + '，请切换版本或使用单模型模式'
+      : '未能识别帮助信息，启动时保留原参数'],
+    compatibility?.unavailable?.length > 0 && ['未列出的可选参数', compatibility.unavailable.join('、')],
     result.executablePath && ['检测路径', result.executablePath],
     ['处理器', hardware.cpu],
     ['显示适配器', hardware.cards.length ? hardware.cards.map(card =>

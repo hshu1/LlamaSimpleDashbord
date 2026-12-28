@@ -1,4 +1,5 @@
 import { dashboardAccess, publicConfig } from './dashboardAccess.js';
+import { inspectCompatibility, checkRouterOptions } from './compatibility.js';
 import { configDir } from './paths.js';
 import express from 'express';
 import { closePicker, requestPicker } from './windowsPicker.js';
@@ -66,6 +67,12 @@ const PORT = process.env.PORT || 5175;
 const dashboardHost = '127.0.0.1';
 app.use(dashboardAccess);
 app.use(express.json());
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') {
+    return res.status(err.status).json({ success: false, error: err.status === 413 ? '请求内容过大' : 'JSON 格式错误' });
+  }
+  next(err);
+});
 
 const trustedExecutable = process.env.LLAMA_SERVER_EXECUTABLE;
 
@@ -212,7 +219,8 @@ app.post('/api/config', (req, res) => {
     if (body.executablePath !== undefined && body.executablePath !== getEffectiveConfig().config.executablePath) {
       checkedExecutable(body.executablePath);
     }
-    const { config, overriddenKeys, isCustomized } = saveUserConfig(body);
+    if (Array.isArray(body)) return res.status(400).json({ success: false, error: '配置必须是对象' });
+    const { config, overriddenKeys, isCustomized } = transaction(() => saveUserConfig(body));
     res.json({ 
       success: true, 
       message: '个人配置已成功保存至 SQLite 存储', 
@@ -256,7 +264,7 @@ app.get('/api/presets', (req, res) => {
 app.post('/api/presets', (req, res) => {
   try {
     const presetData = req.body;
-    if (!presetData || !presetData.name) {
+    if (typeof presetData?.name !== 'string' || !presetData.name.trim()) {
       return res.status(400).json({ success: false, error: '预设方案名称不能为空' });
     }
 
@@ -468,18 +476,20 @@ function runEnvironmentCheck(req, res, install) {
     pinned: !!trustedExecutable,
     check: checkedExecutable,
     report
-  }).then(result => {
+  }).then(async result => {
     if (result.state === 'missing' || result.state === 'error') {
       environment = { ...result, requested };
       return;
     }
     const executablePath = checkedExecutable(result.executablePath);
+    const compatibility = await inspectCompatibility(executablePath, shutdownSignal.signal, true);
     if ((result.installed || requested === undefined) && !trustedExecutable && executablePath !== config.executablePath) {
       const latest = getEffectiveConfig().config.executablePath;
       if (latest !== config.executablePath && latest !== executablePath) throw new Error('检测期间路径已更改，请重新检测');
       saveUserConfig({ executablePath });
     }
-    const ready = { state: 'ready', ...result, requested, probeId: ++probeId };
+    const ready = { state: 'ready', ...result, compatibility,
+      buildTag: extractBuildTag(result.version, executablePath), requested, probeId: ++probeId };
     environment = ready;
     deviceProbe = new AbortController();
     const signal = AbortSignal.any([shutdownSignal.signal, deviceProbe.signal]);
@@ -654,8 +664,8 @@ app.post('/api/server/start', async (req, res) => {
     const params = requestedParams == null ? undefined : normalizeRequestedContext(requestedParams);
 
     if (mode === 'single') {
-      const targetFile = modelFilename || modelFilenames[0];
-      if (!targetFile) {
+      const targetFile = modelFilename || modelFilenames?.[0];
+      if (typeof targetFile !== 'string' || !targetFile.trim()) {
         return res.status(400).json({ success: false, error: '单模型模式下请指定要启动的模型文件' });
       }
 
@@ -716,6 +726,7 @@ app.post('/api/server/start', async (req, res) => {
       initialItems.find(item => item.filename === filename).params = params;
     }
 
+    checkRouterOptions(await inspectCompatibility(executable, shutdownSignal.signal), routerConfig);
     const result = await llamaManager.startServer({
       mode: 'router',
       executablePath: executable,
@@ -751,9 +762,9 @@ app.post('/api/server/models/load', async (req, res) => {
 
     let items = [];
     if (Array.isArray(batchItems) && batchItems.length > 0) {
-      items = batchItems.map(it => (typeof it === 'string' ? { filename: localModelFilename(config.modelsPath, it) } : {
-        filename: localModelFilename(config.modelsPath, it.filename),
-        params: normalizeRequestedContext(it.params)
+      items = batchItems.map(item => ({
+        filename: localModelFilename(config.modelsPath, typeof item === 'string' ? item : item?.filename),
+        params: normalizeRequestedContext(item?.params)
       }));
     } else if (modelFilename) {
       items = [{ filename: localModelFilename(config.modelsPath, modelFilename), params: normalizeRequestedContext(params) }];
@@ -769,10 +780,14 @@ app.post('/api/server/models/load', async (req, res) => {
     const localResult = await getLocalModels(config.modelsPath);
     const allModels = localResult.models || [];
 
+    const executable = checkedExecutable(executablePath);
+    if (config.serverMode !== 'single') {
+      checkRouterOptions(await inspectCompatibility(executable, shutdownSignal.signal), config.routerConfig);
+    }
     const result = await llamaManager.loadModels({
       items,
       allModels,
-      executablePath: checkedExecutable(executablePath),
+      executablePath: executable,
       globalParams: config.launchParams,
       routerConfig: config.routerConfig,
       host,
@@ -816,7 +831,7 @@ app.post('/api/server/models/unload', async (req, res) => {
 
     res.json(result);
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(e.statusCode || 500).json({ success: false, error: e.message });
   }
 });
 
@@ -1175,6 +1190,8 @@ app.get('/api/events', (req, res) => {
     hfDownloader.off('download_completed', onDownloadUpdated);
   });
 });
+
+app.use('/api', (req, res) => res.status(404).json({ success: false, error: '未知的 API 接口' }));
 
 // 模式区分：开发模式 (npm run dev) vs 生产部署 / 独立运行测试 (npm start)
 const isDev = process.env.NODE_ENV === 'development';
