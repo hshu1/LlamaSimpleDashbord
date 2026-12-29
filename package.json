@@ -1,6 +1,6 @@
 {
   "name": "winllamacppdeck",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Windows control deck for llama.cpp and GGUF models",
   "license": "MIT",
   "type": "module",

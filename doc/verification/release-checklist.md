@@ -27,6 +27,25 @@
 - [ ] 确认 tag 指向候选提交、附件齐全、校验值一致，发布说明包含安装要求、签名状态和验证范围，再发布。
 - [ ] 从公开 Release 页面重新下载附件，核对 ZIP 的 SHA-256，确认版本和下载链接可用。
 
+## v2.0.1 验收记录
+
+发布日为 2026-12-29。[公开 Release](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.1)
+
+| 项目 | 结果 |
+| --- | --- |
+| Windows x64 CI | [仓库的 Windows 工作流](https://github.com/hshu1/winLlamaCppDeck/actions/workflows/windows.yml)记录 `v2.0.1` 的测试和打包结果。 |
+| 本地检查与测试 | `npm run check`（ESLint 0 警告、TypeScript 类型检查、Node 测试 74/74、前端构建）通过；连续 5 次全量 `npm test` 零偶发失败。 |
+| 本地 ZIP | Lite 和 Full 均以 Node.js `24.18.0` 构建，启动器编译与 `Lite smoke test passed` / `Full smoke test passed` 解压冒烟通过。两版启动器均未签名。 |
+| Full 运行时 | 全新解压后跳过系统 Node 并禁止运行时下载，确认内置 `runtime/node.exe` 启动控制台、建库并正常退出。 |
+| 升级兼容 | 兼容 `v2.0.0` 的 `winllamacppdeck.db` 数据库。未执行无 Node.js 24 环境下 Lite 版双击 EXE 自动下载运行时的实机验收。 |
+
+公开 ZIP 的 SHA-256
+
+```text
+47233401d42318214dba3a2d03237d279fd0c126d55b4fd2cc05a6cb657836d6  winLlamaCppDeck-v2.0.1-Lite-win-x64.zip
+35e3375814c788df0c6b9c1085e07d0074c0d22606a0d81b7ebd4a013df7bc45  winLlamaCppDeck-v2.0.1-Full-win-x64.zip
+```
+
 ## v2.0.0 验收记录
 
 发布日为 2026-12-29。[公开 Release](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.0)

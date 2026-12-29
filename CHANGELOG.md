@@ -1,5 +1,13 @@
 # 更新日志
 
+## [v2.0.1](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.1) · 2026-12-29
+
+- 修复路由 INI 与单模型默认别名未校验问题：默认别名自动清洗方括号、空格、等号等非法字符（空值或保留名 `default` 回退为确定性哈希别名），并在路由 INI 生成及单模型启动时统一校验别名合法性。
+- 收紧 `/api/models/open-folder`：路径限制在已配置的模型存储目录及其子路径内（含符号链接 `realpath` 校验及正反斜杠 UNC/驱动器相对路径拦截），仅对模型根目录允许首次自动创建，其余不存在路径直接返回 404 且不再自动建目录。
+- 修复 `server/dbBackup.test.js` 子进程输出偶发干扰 `node --test` 通信通道的问题（显式隔离 `stdio` 并剥离 `NODE_TEST_CONTEXT`）。
+- 修正 `doc/当前存储设计方案.md` 中的旧标题残留。
+- 本版本为 `v2.0.0` 的补丁修复，兼容 `v2.0.0` 的 `winllamacppdeck.db` 数据库。Lite 和 Full 启动器仍未签名，校验值见[验收记录](doc/verification/release-checklist.md#v201-验收记录)及发布附件 `SHA256SUMS.txt`。
+
 ## [v2.0.0](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.0) · 2026-12-29
 
 - 产品统一命名为 `winLlamaCppDeck`，npm 包名为 `winllamacppdeck`。
