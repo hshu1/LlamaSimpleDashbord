@@ -67,16 +67,21 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
-      - name: Build and smoke-test unsigned portable ZIP
+      - name: Build and smoke-test unsigned Lite and Full ZIPs
         run: |
           npm run release
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          npm run release:full
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           $zip = @(Get-ChildItem release -Filter '*.zip' -File)
-          if ($zip.Count -ne 1) { throw 'Expected one portable ZIP' }
-          $hash = (Get-FileHash -LiteralPath $zip[0].FullName -Algorithm SHA256).Hash
-          "$hash  $($zip[0].Name)" | Set-Content release/SHA256SUMS.txt -Encoding ascii
+          if ($zip.Count -ne 2) { throw 'Expected Lite and Full portable ZIPs' }
+          $checksums = foreach ($file in $zip | Sort-Object Name) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $checksums | Set-Content release/SHA256SUMS.txt -Encoding ascii
           "### Portable smoke test passed (unsigned launcher)" >> $env:GITHUB_STEP_SUMMARY
-          "    $hash  $($zip[0].Name)" >> $env:GITHUB_STEP_SUMMARY
+          $checksums | ForEach-Object { "    $_" >> $env:GITHUB_STEP_SUMMARY }
       - uses: actions/upload-artifact@v6
         with:
           name: verified-portable

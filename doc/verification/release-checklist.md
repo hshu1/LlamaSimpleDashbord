@@ -13,6 +13,7 @@
 ## 2. 验收便携包
 
 - [ ] 执行 `npm run release`，确认包名版本与候选版本一致，并看到 `Lite smoke test passed`。
+- [ ] 发布 Full 时执行 `npm run release:full` 并看到 `Full smoke test passed`。从新解压目录启动 EXE，跳过系统 Node 并禁止运行时下载，核对它使用包内的 `runtime/node.exe`。
 - [ ] 在新目录解压，检查 ZIP 未夹带数据库、下载队列、日志、令牌、模型或本地运行时。
 - [ ] 按[实机验证](../../TESTING.md#实机验证)复测有改动的功能，记录引擎版本、服务退出和端口释放。GPU 或路由改动需复测长上下文、模型切换及显存回落。
 - [ ] 启动器或运行时引导有改动时，在新目录双击 EXE 验证首次启动、重启与退出。Node 自动下载有改动时，使用未安装 Node.js 24 的测试环境验证。发布说明记录未覆盖的路径。
@@ -22,24 +23,25 @@
 ## 3. 打 tag 并发布
 
 - [ ] 为候选提交创建 `vX.Y.Z` tag 并推送。确认 tag 对应的 Windows CI 和便携包任务均成功。
-- [ ] 新建 GitHub Release 草稿，上传实际验收的 ZIP 及同批 `SHA256SUMS.txt`。可使用 tag 工作流产物，也可使用已验收的同一提交本地包。校验值以实际上传的文件为准。
+- [ ] 新建 GitHub Release 草稿，上传实际验收的 ZIP 及同批 `SHA256SUMS.txt`。可使用 tag 工作流产物，也可使用已验收的同一提交本地包。若同时上传 Lite 和 Full，两份 ZIP 的校验值分别记录，以实际上传的文件为准。
 - [ ] 确认 tag 指向候选提交、附件齐全、校验值一致，发布说明包含安装要求、签名状态和验证范围，再发布。
 - [ ] 从公开 Release 页面重新下载附件，核对 ZIP 的 SHA-256，确认版本和下载链接可用。
 
 ## v2.0.0 验收记录
 
-发布日为 2026-12-29，tag 对应提交为 `ce11348`。[公开 Release](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.0)
+发布日为 2026-12-29。[公开 Release](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.0)
 
 | 项目 | 结果 |
 | --- | --- |
-| Windows x64 CI | [main](https://github.com/hshu1/winLlamaCppDeck/actions/runs/52438299095) 通过。[tag](https://github.com/hshu1/winLlamaCppDeck/actions/runs/52438447987) 的 `test` 和 `portable` 任务均通过。 |
-| 本地 ZIP | Node.js `24.18.0` 下启动器编译与解压冒烟通过，启动器未签名。 |
+| Windows x64 CI | [仓库的 Windows 工作流](https://github.com/hshu1/winLlamaCppDeck/actions/workflows/windows.yml)记录 `v2.0.0` 的测试和打包结果。 |
+| 本地 ZIP | Lite 和 Full 均以 Node.js `24.18.0` 构建，启动器编译与解压冒烟通过。两版启动器均未签名。 |
 | 全新安装 | 解压到新目录并启动包内服务。首次加载与恢复出厂推荐均为 8 条，其中对话 3 条、向量 2 条、重排 2 条、视觉投影 1 条。覆盖升级不适用。 |
-| 运行时引导 | 未执行无 Node.js 24 环境下双击 EXE 并自动下载运行时的实机验收。 |
-| 公开附件 | 重新下载 ZIP 和 `SHA256SUMS.txt`，实算哈希与校验文件一致。 |
+| Full 运行时 | 全新解压后运行 EXE，跳过系统 Node 并禁止下载运行时。验收确认包内 Node 启动了本地控制台，配置库可创建，服务可退出。 |
+| Lite 运行时引导 | 未执行无 Node.js 24 环境下双击 EXE 并自动下载运行时的实机验收。 |
 
 公开 ZIP 的 SHA-256
 
 ```text
-f749ad17037868c9f873820c9e87bf6d6a7348c5e5ce794775e79de62b629016  winLlamaCppDeck-v2.0.0-Lite-win-x64.zip
+990218820e0637bec3fdddeaafa73b6cc0091b888a89dbda844da9754056515c  winLlamaCppDeck-v2.0.0-Lite-win-x64.zip
+aae174416e874cefcec1d0dcd263bf0a850094001dfb7d1a14ed990d015831ed  winLlamaCppDeck-v2.0.0-Full-win-x64.zip
 ```

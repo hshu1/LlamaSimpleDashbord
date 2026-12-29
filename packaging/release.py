@@ -1,6 +1,6 @@
-﻿"""Build Windows x64 portable Lite package without bundling Node.js or Python runtimes.
+﻿"""Build Windows x64 portable Lite or Full packages.
 
-当前脚本仅打包轻量 Lite 版本（不包含 Node.js / Python / llama.cpp 运行时与模型文件）。
+默认打包 Lite。使用 --full 时附带官方 Node.js 24 x64 可执行文件及许可证。
 
 ==================== Lite 版本说明 ====================
 一、打包时本机环境需要准备的内容：
@@ -25,6 +25,7 @@
 =======================================================
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,11 +35,15 @@ import subprocess
 import tempfile
 import time
 from urllib.parse import urlsplit
+from urllib.request import urlopen
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'release'
 APP = 'winLlamaCppDeck'
+NODE_VERSION = '24.18.0'
+# https://nodejs.org/dist/v24.18.0/SHASUMS256.txt (Windows x64 ZIP).
+NODE_ZIP_SHA256 = '0ae68406b42d7725661da979b1403ec9926da205c6770827f33aac9d8f26e821'
 VERSION_RE = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$')
 
 
@@ -118,6 +123,25 @@ def sync_package_versions(version):
 def copy(src, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(src, dest)
+
+
+def bundle_node(base):
+    distribution = f'node-v{NODE_VERSION}-win-x64'
+    url = f'https://nodejs.org/dist/v{NODE_VERSION}/{distribution}.zip'
+    archive_path = base.parent / f'{distribution}.zip'
+    print(f'Downloading official Node.js {NODE_VERSION} x64', flush=True)
+    with urlopen(url, timeout=60) as response, archive_path.open('wb') as output:
+        shutil.copyfileobj(response, output)
+    with archive_path.open('rb') as archive_file:
+        if hashlib.file_digest(archive_file, 'sha256').hexdigest() != NODE_ZIP_SHA256:
+            raise ValueError(f'Node.js ZIP SHA-256 mismatch: {distribution}')
+
+    runtime = base / 'runtime'
+    runtime.mkdir()
+    with ZipFile(archive_path) as node_zip:
+        for name in ('node.exe', 'LICENSE'):
+            with node_zip.open(f'{distribution}/{name}') as source, (runtime / name).open('wb') as output:
+                shutil.copyfileobj(source, output)
 
 
 def assemble(base, version):
@@ -227,10 +251,11 @@ def archive(base, edition, version, signing=None):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description='Build Windows x64 portable Lite package.')
+    parser = argparse.ArgumentParser(description='Build Windows x64 portable Lite or Full package.')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--sign', action='store_true', help='使用 Windows 证书库签署启动器，验签失败时中止')
     mode.add_argument('--verify-exe', type=Path, help='仅验证指定 EXE 的签名和时间戳，无需私钥')
+    parser.add_argument('--full', action='store_true', help='内置官方 Node.js 24 x64')
     parser.add_argument('--version', help='显式指定版本号（如 2.0.0 或 2.1.0-rc.1，可带 v 前缀）')
     parser.add_argument('--bump', choices=('patch', 'minor', 'major'),
                         help='基于 package.json 自动递增版本号')
@@ -239,7 +264,7 @@ def parse_args():
     parser.add_argument('--dry-run', action='store_true',
                         help='仅预览版本号和输出文件名，不修改文件或打包')
     args = parser.parse_args()
-    if args.verify_exe and (args.version or args.bump or args.sync_pkg or args.dry_run):
+    if args.verify_exe and (args.version or args.bump or args.sync_pkg or args.dry_run or args.full):
         parser.error('--verify-exe 不能与打包参数一起使用')
     return args
 
@@ -254,7 +279,9 @@ def main():
         return
     os.chdir(ROOT)
     version, source = resolve_version(args)
-    edition = 'Lite-Signed' if args.sign else 'Lite'
+    edition = 'Full' if args.full else 'Lite'
+    if args.sign:
+        edition += '-Signed'
     archive_name = f'{APP}-v{version}-{edition}-win-x64.zip'
     print(f'Release version: {version} (source: {source})', flush=True)
     print(f'Target archive:  {OUT / archive_name}', flush=True)
@@ -272,6 +299,8 @@ def main():
         base = Path(staging)/APP
         base.mkdir()
         assemble(base, version)
+        if args.full:
+            bundle_node(base)
         if signing:
             sign_launcher(base/(APP + '.exe'), signing)
         archive(base, edition, version, signing)
@@ -280,7 +309,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, FileNotFoundError) as error:
+    except (ValueError, OSError, KeyError) as error:
         raise SystemExit(str(error)) from None
     except subprocess.CalledProcessError as error:
         raise SystemExit(f'{Path(error.cmd[0]).name} failed (exit {error.returncode})') from None

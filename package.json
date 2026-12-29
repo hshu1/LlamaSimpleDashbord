@@ -24,6 +24,7 @@
     "start": "node server/index.js",
     "build": "node packaging/frontend.mjs",
     "release": "python -P packaging/release.py",
+    "release:full": "python -P packaging/release.py --full",
     "release:patch": "python -P packaging/release.py --bump patch --sync-pkg",
     "release:minor": "python -P packaging/release.py --bump minor --sync-pkg",
     "release:major": "python -P packaging/release.py --bump major --sync-pkg",

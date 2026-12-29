@@ -120,11 +120,13 @@ Llama.cpp 调度控制台适合以下场景：
 
 ### Windows 便携版（推荐）
 
-便携包为超轻量包（约 1 MB），**不内置** Node.js、Python、推理引擎与模型。启动器依赖 Windows .NET Framework 4.x，启动时会自动检测本机 Node.js 24 (x64)，若缺失则先从 nodejs.org 获取官方 SHA-256 清单，再从国内镜像（失败回退官方源）下载 ZIP，校验通过后解压至 `runtime/node.exe`；模型下载由纯 Node.js 实现，无需 Python。
+Lite 便携包约 1 MB，**不内置** Node.js、Python、推理引擎与模型。启动器依赖 Windows .NET Framework 4.x，启动时会自动检测本机 Node.js 24 (x64)，若缺失则先从 nodejs.org 获取官方 SHA-256 清单，再从国内镜像（失败回退官方源）下载 ZIP，校验通过后解压至 `runtime/node.exe`。模型下载由纯 Node.js 实现，无需 Python。
 
 若无法访问 nodejs.org，请预先安装 Node.js 24 x64。设置 `LLAMA_NODE_MIRROR` 仅改变 ZIP 的首选下载源。
 
-下载 [v2.0.0 Windows x64 Lite 便携包](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.0)，用 `Get-FileHash .\winLlamaCppDeck-v2.0.0-Lite-win-x64.zip -Algorithm SHA256` 核对发布页随附的 `SHA256SUMS.txt`。本版通过 Windows CI 和全新解压冒烟测试，启动器未签名。[验收结果与校验值](doc/verification/release-checklist.md#v200-验收记录)
+**Full** 内置 Node.js 24 x64 和运行时许可证。启动器优先使用包内的 `runtime/node.exe`，全新解压即可离线打开控制台。两个版本都需自行准备 llama.cpp 和 GGUF 模型。源码可用 `npm run release:full` 构建 Full，用 `npm run release` 构建 Lite。
+
+在 [v2.0.0 发布页](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.0) 选择 Lite 或 Full。用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 计算下载 ZIP 的哈希，并核对发布页随附的 `SHA256SUMS.txt`。两个包的启动器均未签名。[验收结果与校验值](doc/verification/release-checklist.md#v200-验收记录)
 
 1. 将便携版 ZIP 解压到新的可写空目录，双击 `winLlamaCppDeck.exe`（若本机未安装 Node.js 24，首次启动会自动下载运行时）。
 2. 首次启动会自动打开浏览器设置页，点击「环境检测」按提示下载安装 `llama.cpp`，或手动选择已有的 `llama-server.exe`。

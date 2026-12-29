@@ -12,7 +12,8 @@ using System.Threading;
 using System.Windows.Forms;
 
 sealed class Dashboard : Form {
-    const string Url = "http://127.0.0.1:5175/";
+    const int DefaultPort = 5175;
+    readonly int port;
     const long MaxLogBytes = 5 * 1024 * 1024;
     readonly string root = AppDomain.CurrentDomain.BaseDirectory;
     readonly Label status = new Label(), hint = new Label();
@@ -26,6 +27,7 @@ sealed class Dashboard : Form {
     bool ready, exiting, restarting, stopping, preparing, first;
     readonly object logLock = new object();
     string LogPath { get { return Path.Combine(root, @"logs\winllamacppdeck.log"); } }
+    string Url { get { return "http://127.0.0.1:" + port + "/"; } }
 
     static readonly Color BgPrimary = Color.FromArgb(3, 105, 161);
     static readonly Color BgStart = Color.FromArgb(4, 120, 87);
@@ -60,6 +62,9 @@ sealed class Dashboard : Form {
         Controls.Add(button);
     }
     Dashboard() {
+        int requestedPort;
+        port = int.TryParse(Environment.GetEnvironmentVariable("LLAMA_DESKTOP_PORT"), out requestedPort)
+            && requestedPort > 0 && requestedPort <= 65535 ? requestedPort : DefaultPort;
         Text = "winLlamaCppDeck";
         Icon = SystemIcons.Application;
         Font = new Font("Microsoft YaHei UI", 10);
@@ -319,6 +324,8 @@ sealed class Dashboard : Form {
             Log("检测到可用 Node.js: " + existing);
             return existing;
         }
+        if (Environment.GetEnvironmentVariable("LLAMA_NODE_OFFLINE") == "1")
+            throw new IOException("离线模式下未找到可用的 Node.js 运行时。");
 
         string runtimeDir = Path.Combine(root, "runtime");
         Directory.CreateDirectory(runtimeDir);
@@ -467,7 +474,7 @@ sealed class Dashboard : Form {
                 RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
             info.EnvironmentVariables["NODE_ENV"] = "production";
-            info.EnvironmentVariables["PORT"] = "5175";
+            info.EnvironmentVariables["PORT"] = port.ToString();
             info.EnvironmentVariables["LLAMA_DESKTOP"] = "1";
             info.EnvironmentVariables["LLAMA_RESTART_INSTANCE"] = "1";
             info.EnvironmentVariables["LLAMA_OPEN_BROWSER"] = "0";
@@ -478,7 +485,8 @@ sealed class Dashboard : Form {
                 if (e.Data == "WINLLAMACPPDECK_READY") OnUi(delegate {
                     if (child != p || exiting || restarting || stopping || p.HasExited) return;
                     SetRunningUi();
-                    Launch(Url + (first ? "#setup" : ""));
+                    if (Environment.GetEnvironmentVariable("LLAMA_OPEN_BROWSER") != "0")
+                        Launch(Url + (first ? "#setup" : ""));
                 });
             };
             p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { Log(e.Data); };
@@ -493,7 +501,7 @@ sealed class Dashboard : Form {
                     else if (restarting) StartServer();
                     else if (stopping) { stopping = false; SetStoppedUi("点击“启动服务”可重新启动控制台。", Color.LightSteelBlue); }
                     else if (stoppedCleanly) { exiting = true; Close(); }
-                    else Fail("请检查 5175 端口和运行日志。");
+                    else Fail("请检查 " + port + " 端口和运行日志。");
                 })) {
                     try { p.Dispose(); } catch (Exception) { }
                 }
