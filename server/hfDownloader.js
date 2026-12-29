@@ -69,7 +69,7 @@ export function parseHfInput(input) {
   }
 
   if (!repoId) {
-    throw new Error('未能识别 HuggingFace 仓库信息，请检查输入格式（例如: hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf）');
+    throw new Error('未能识别 HuggingFace 仓库信息，请检查输入格式（例如: hf download hf://unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf）');
   }
 
   // 默认使用完整仓库标识作为展示名称，避免文件名简化造成模型身份误解

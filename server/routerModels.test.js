@@ -8,9 +8,9 @@ import { parseHfInput } from './hfDownloader.js';
 import { llamaManager } from './llamaManager.js';
 import { resolveModelParams } from '../src/utils/launchArgs.js';
 
-test('默认收藏模板包含分类、视觉标识以及 Qwen3.5-9B 视觉投影模型，并提供 4 个 9B 与 4 个 RAG 模型初始化参数', () => {
+test('默认收藏保留 3 个对话、4 个 RAG 和 1 个视觉投影条目', () => {
   const bookmarks = getDefaultBookmarks();
-  assert.equal(bookmarks.length, 9);
+  assert.deepEqual(bookmarks.map(bm => bm.id), ['bm-1', 'bm-2', 'bm-4', 'bm-5', 'bm-6', 'bm-7', 'bm-8', 'bm-9']);
   for (const bm of bookmarks) {
     assert.ok(['chat', 'embedding', 'rerank', 'mmproj'].includes(bm.category));
     if (bm.category !== 'mmproj') {
@@ -61,13 +61,15 @@ test('默认收藏模板包含分类、视觉标识以及 Qwen3.5-9B 视觉投�
 test('解析 HuggingFace 链接时默认使用仓库标识作为展示名称', () => {
   const parsed = parseHfInput('https://huggingface.co/XxACCOxX/Qwen4-distill-qwen3.5-9b/blob/main/Qwen3.5-9B-distill-r036-Q4_K_M.gguf');
   assert.equal(parsed.suggestedName, 'XxACCOxX/Qwen4-distill-qwen3.5-9b');
+  const example = parseHfInput('hf download hf://unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf');
+  assert.equal(example.suggestedName, 'unsloth/Qwen3.5-9B-GGUF');
 });
 
 test('参数解析按 全局默认 < 推荐初始化 < SQLite记忆 < 本次覆盖 生效并继承全局线程数', () => {
   const globalParams = { nGpuLayers: 99, ctxSize: 8000, threads: 12, flashAttn: false, cacheTypeK: 'f16', cacheTypeV: 'f16' };
   const model = {
-    filename: 'Qwen3.8-9B-Q4_K_M.gguf',
-    recommendedParams: getRecommendedModelParams('Qwen3.8-9B-Q4_K_M.gguf')
+    filename: 'Qwen3.5-9B-Q4_K_M.gguf',
+    recommendedParams: getRecommendedModelParams('Qwen3.5-9B-Q4_K_M.gguf')
   };
 
   const fromRecommended = resolveModelParams(globalParams, null, model);

@@ -57,33 +57,6 @@
     }
   },
   {
-    "id": "bm-3",
-    "name": "empero-ai/Qwen3.8-9B-GGUF",
-    "repoId": "empero-ai/Qwen3.8-9B-GGUF",
-    "filename": "Qwen3.8-9B-Q4_K_M.gguf",
-    "sourceUrl": "hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf",
-    "description": "Qwen3.8-9B 综合推理量化版，兼顾通用问答、数学与编程能力",
-    "tags": [
-      "Qwen",
-      "9B",
-      "Q4_K_M",
-      "综合推理"
-    ],
-    "category": "chat",
-    "supportsVision": false,
-    "size": "5.38 GB",
-    "addedAt": "2026-12-28T10:10:00.000Z",
-    "recommendedParams": {
-      "nGpuLayers": 99,
-      "ctxSize": 32768,
-      "batchSize": 2048,
-      "parallel": 1,
-      "flashAttn": true,
-      "cacheTypeK": "q4_0",
-      "cacheTypeV": "q4_0"
-    }
-  },
-  {
     "id": "bm-4",
     "name": "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",
     "repoId": "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",

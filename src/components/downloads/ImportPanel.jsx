@@ -89,7 +89,7 @@ export default function ImportPanel({
           rows={2}
           value={inputStr}
           onChange={(e) => setInputStr(e.target.value)}
-          placeholder="例如: hf download hf://empero-ai/Qwen3.8-9B-GGUF/Qwen3.8-9B-Q4_K_M.gguf"
+          placeholder="例如: hf download hf://unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf"
           className="input-text"
           style={{
             fontFamily: 'var(--font-mono)',

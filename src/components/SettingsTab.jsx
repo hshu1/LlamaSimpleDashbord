@@ -416,7 +416,7 @@ export default function SettingsModal({
     : formData.defaultHost;
   const currentEndpoint = `http://${displayHost}:${formData.defaultPort || 8080}`;
 
-  const exampleFile = serverStatus?.activeModel || config?.activeModel || 'Qwen3.8-9B-Q4_K_M.gguf';
+  const exampleFile = serverStatus?.activeModel || config?.activeModel || 'Qwen3.5-9B-Q4_K_M.gguf';
   const activeAliasExample = runningAlias(serverStatus, exampleFile)
     || modelAlias(models.find(m => m.filename === exampleFile) || { filename: exampleFile });
 
