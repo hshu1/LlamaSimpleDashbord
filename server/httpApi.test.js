@@ -183,6 +183,23 @@ test('dashboard HTTP with isolated SQLite, models and download queue', async t =
     assert.deepEqual((await api('download/jobs')).jobs, []);
     await api('download/start', {}, 400);
   });
+  await t.test('open-folder rejects paths outside models directory and avoids arbitrary mkdir', async () => {
+    const outsideDir = path.join(root, 'outside-should-not-create');
+    const siblingPrefixDir = `${modelsPath}-evil`;
+    await api('models/open-folder', { path: outsideDir }, 400);
+    assert.equal(fs.existsSync(outsideDir), false);
+    await api('models/open-folder', { path: siblingPrefixDir }, 400);
+    assert.equal(fs.existsSync(siblingPrefixDir), false);
+    await api('models/open-folder', { path: '../outside' }, 400);
+    await api('models/open-folder', { path: '".. "' }, 400);
+    await api('models/open-folder', { path: '""' }, 400);
+    await api('models/open-folder', { path: 123 }, 400);
+    await api('models/open-folder', { path: '\\\\server\\share\\models' }, 400);
+    await api('models/open-folder', { path: '//server/share/models' }, 400);
+    const missingSubdir = path.join(modelsPath, 'nonexistent-subdir');
+    await api('models/open-folder', { path: missingSubdir }, 404);
+    assert.equal(fs.existsSync(missingSubdir), false);
+  });
   await t.test('local bookmark creation, edit and deletion without remote size lookup', async () => {
     const filename = 'fixture.gguf';
     const file = path.join(modelsPath, filename);

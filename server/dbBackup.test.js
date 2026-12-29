@@ -122,8 +122,10 @@ test('portable restore targets sibling config even outside launcher environment'
   const saved = snapshot(target, 'migration');
   db.exec('DELETE FROM user_settings');
   db.close();
+  const childEnv = { ...process.env, LLAMA_DESKTOP: '0' };
+  delete childEnv.NODE_TEST_CONTEXT;
   execFileSync(process.execPath, [path.join(server, 'restoreDb.mjs'), '--offline-portable', path.basename(saved)],
-    { cwd: root, env: { ...process.env, LLAMA_DESKTOP: '0' } });
+    { cwd: root, env: childEnv, stdio: 'ignore' });
   assert.equal(setting(open(() => new DatabaseSync(target))), '"原配置"');
   assert.ok(!fs.existsSync(path.join(server, 'config')));
 });

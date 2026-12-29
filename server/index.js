@@ -29,6 +29,7 @@ import {
   readGgufMetadata,
   deleteModelFile, 
   openInExplorer, 
+  resolveAllowedOpenPath,
   formatBytes,
   browseFilesystem
 } from './modelManager.js';
@@ -568,11 +569,11 @@ app.post('/api/models/meta', async (req, res) => {
 app.post('/api/models/open-folder', async (req, res) => {
   try {
     const { config } = getEffectiveConfig();
-    const target = req.body?.path || config.modelsPath;
-    await openInExplorer(target);
+    const { target, isRoot } = resolveAllowedOpenPath(config.modelsPath, req.body?.path);
+    await openInExplorer(target, { allowCreate: isRoot, preValidated: true });
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(e.statusCode || 500).json({ success: false, error: e.message });
   }
 });
 

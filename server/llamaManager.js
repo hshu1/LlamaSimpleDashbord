@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import EventEmitter from 'events';
 import http from 'http';
 import { normalizeModelParams, resolveModelParams, readExtraOptions, tokenizeArgs } from '../src/utils/launchArgs.js';
+import { defaultAlias, isValidAlias } from '../src/utils/modelNames.js';
 
 function resolveEffectiveModelParams(globalParams, model, override) {
   const overrides = override
@@ -15,11 +16,20 @@ function resolveEffectiveModelParams(globalParams, model, override) {
   return resolveModelParams(globalParams, overrides, model);
 }
 /**
- * 提取纯净模型别名（去除 .gguf 后缀）
+ * 提取并清洗模型别名（去除 .gguf 后缀并确保满足 INI / API 别名字符集）
  */
 export function toModelAlias(filename = '') {
   const name = path.isAbsolute(filename) ? path.basename(filename) : filename.replace(/\\/g, '/');
-  return name.replace(/\.gguf$/i, '');
+  return defaultAlias(name);
+}
+
+function resolveValidatedAlias(filename, apiAlias) {
+  const custom = typeof apiAlias === 'string' ? apiAlias.trim() : '';
+  const alias = custom || toModelAlias(filename);
+  if (!isValidAlias(alias) || alias.toLowerCase() === 'default') {
+    throw new Error(`API 别名不合法，请在本地已有模型中修改 API 别名：${filename}`);
+  }
+  return alias;
 }
 
 /**
@@ -228,7 +238,7 @@ export class LlamaManager extends EventEmitter {
       if (m.isMmprojModel || /mmproj/i.test(m.filename)) continue;
       if (m.fullPath && !fs.existsSync(m.fullPath)) continue;
 
-      const alias = m.apiAlias || toModelAlias(m.filename);
+      const alias = resolveValidatedAlias(m.filename, m.apiAlias);
       if (usedAliases.has(alias.toLowerCase())) throw new Error(`API 别名重复，请在本地已有模型中重命名：${alias}`);
       usedAliases.add(alias.toLowerCase());
       // 若无专属参数，优先套用模型推荐初始化参数，再继承全局参数并按模型真实能力清洗不支持项
@@ -567,7 +577,7 @@ export class LlamaManager extends EventEmitter {
         }
 
         this.activeModel = modelFilename;
-        this.activeAlias = modelObj?.apiAlias || toModelAlias(modelFilename);
+        this.activeAlias = resolveValidatedAlias(modelFilename, modelObj?.apiAlias);
         this.activeModelPath = modelPath;
         this.routerModels = [];
         this.emit('status_change', this.getStatus());

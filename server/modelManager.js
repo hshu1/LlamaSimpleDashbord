@@ -329,30 +329,72 @@ export async function deleteModelFile(modelsDir, filename) {
 }
 
 /**
- * 在系统资源管理器中打开目录或高亮定位文件（若目录不存在自动递归创建）
+ * 校验并规范化允许打开的路径（限制在模型存储目录及其子路径内）
  */
-export function openInExplorer(rawPath) {
+export function resolveAllowedOpenPath(modelsDir, rawPath) {
+  if (!modelsDir || typeof modelsDir !== 'string') {
+    throw Object.assign(new Error('未配置有效的模型存储目录'), { statusCode: 400 });
+  }
+  const cleanedRoot = modelsDir.replace(/^[\s'"]+|[\s'"]+$/g, '');
+  if (!cleanedRoot) {
+    throw Object.assign(new Error('未配置有效的模型存储目录'), { statusCode: 400 });
+  }
+  if (/^[\\/]{2}/.test(cleanedRoot)) {
+    throw Object.assign(new Error('不支持打开网络共享路径'), { statusCode: 400 });
+  }
+  const root = path.resolve(cleanedRoot);
+  if (rawPath === undefined || rawPath === null || rawPath === '') {
+    return { target: root, isRoot: true };
+  }
+  if (typeof rawPath !== 'string') {
+    throw Object.assign(new Error('未指定有效路径'), { statusCode: 400 });
+  }
+  const cleaned = rawPath.replace(/^[\s'"]+|[\s'"]+$/g, '');
+  if (!cleaned) {
+    throw Object.assign(new Error('未指定有效路径'), { statusCode: 400 });
+  }
+  if (/^[\\/]{2}/.test(cleaned)) {
+    throw Object.assign(new Error('不支持打开网络共享路径'), { statusCode: 400 });
+  }
+  const target = path.resolve(root, cleaned);
+  const relative = path.relative(root, target);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw Object.assign(new Error('仅允许打开模型存储目录及其子路径'), { statusCode: 400 });
+  }
+  if (fs.existsSync(target) && fs.existsSync(root)) {
+    const realRoot = fs.realpathSync(root);
+    const realTarget = fs.realpathSync(target);
+    const realRelative = path.relative(realRoot, realTarget);
+    if (realRelative === '..' || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
+      throw Object.assign(new Error('仅允许打开模型存储目录及其子路径'), { statusCode: 400 });
+    }
+    return { target: realTarget, isRoot: realRelative === '' };
+  }
+  return { target, isRoot: relative === '' };
+}
+
+/**
+ * 在系统资源管理器中打开目录或高亮定位文件
+ */
+export function openInExplorer(rawPath, { allowCreate = false, preValidated = false } = {}) {
   return new Promise((resolve, reject) => {
     if (!rawPath || typeof rawPath !== 'string') {
-      return reject(new Error('未指定有效路径'));
+      return reject(Object.assign(new Error('未指定有效路径'), { statusCode: 400 }));
     }
 
-    let target = rawPath.trim().replace(/^['"]+|['"]+$/g, '');
-    if (!path.isAbsolute(target)) {
-      target = path.resolve(process.cwd(), target);
-    }
-    target = path.normalize(target);
+    const target = preValidated
+      ? rawPath
+      : path.resolve(rawPath.replace(/^[\s'"]+|[\s'"]+$/g, ''));
 
-    // 如果路径不存在且不是显式文件扩展名，自动递归创建该目录
     if (!fs.existsSync(target)) {
-      try {
-        if (!path.extname(target)) {
+      if (allowCreate && !path.extname(target)) {
+        try {
           fs.mkdirSync(target, { recursive: true });
-        } else {
-          return reject(new Error(`指定的文件不存在: ${target}`));
+        } catch (e) {
+          return reject(new Error(`路径不存在且创建失败: ${target}`));
         }
-      } catch (e) {
-        return reject(new Error(`路径不存在且创建失败: ${target}`));
+      } else {
+        return reject(Object.assign(new Error(`目标路径不存在: ${target}`), { statusCode: 404 }));
       }
     }
 

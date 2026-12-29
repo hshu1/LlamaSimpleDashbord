@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { getDefaultBookmarks, getRecommendedModelParams } from './db.js';
 import { parseHfInput } from './hfDownloader.js';
-import { llamaManager } from './llamaManager.js';
+import { llamaManager, toModelAlias } from './llamaManager.js';
 import { resolveModelParams } from '../src/utils/launchArgs.js';
+import { defaultAlias, isValidAlias } from '../src/utils/modelNames.js';
 
 test('默认收藏保留 3 个对话、4 个 RAG 和 1 个视觉投影条目', () => {
   const bookmarks = getDefaultBookmarks();
@@ -128,6 +129,63 @@ test('路由模式仅在系统临时目录生成合并 INI，正确输出 RAG �
   assert.match(content, /\[Qwen3\.5-9B-Q4_K_M\][\s\S]*ctx-size = 32768[\s\S]*threads = 10[\s\S]*cache-type-k = q4_0[\s\S]*mmproj = /);
   assert.match(content, /\[Qwen3-Embedding-0\.6B-Q8_0\][\s\S]*ctx-size = 8192[\s\S]*embeddings = true/);
   assert.match(content, /\[gte-multilingual-reranker-base-Q8_0\][\s\S]*ctx-size = 8192[\s\S]*reranking = true/);
+
+  manager.cleanup();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(fs.existsSync(iniPath), false);
+});
+
+test('默认模型别名清洗方括号等非法字符并保证路由 INI 段头安全', async t => {
+  assert.equal(defaultAlias('Qwen3 [Q4].gguf'), 'Qwen3-Q4');
+  assert.equal(defaultAlias('a]b.gguf'), 'a-b');
+  assert.equal(defaultAlias('normal=model.gguf'), 'normal-model');
+  assert.equal(toModelAlias('subdir/Qwen3 [Q4].gguf'), 'subdir-Qwen3-Q4');
+  assert.equal(toModelAlias('subdir\\Qwen3 [Q4].gguf'), 'subdir-Qwen3-Q4');
+  assert.match(defaultAlias('default.gguf'), /^model-[0-9a-f]{8}$/);
+  assert.match(defaultAlias('中文模型一.gguf'), /^model-[0-9a-f]{8}$/);
+  assert.notEqual(defaultAlias('中文模型一.gguf'), defaultAlias('中文模型二.gguf'));
+  assert.ok(isValidAlias(defaultAlias('default.gguf')));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-alias-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const bracketFile = path.join(dir, 'Qwen3 [Q4].gguf');
+  const eqFile = path.join(dir, 'normal=model.gguf');
+  const reservedFile = path.join(dir, 'default.gguf');
+  const collideFile = path.join(dir, 'Qwen3-Q4.gguf');
+  for (const f of [bracketFile, eqFile, reservedFile, collideFile]) fs.writeFileSync(f, 'stub');
+
+  const manager = new llamaManager.constructor();
+  const iniPath = manager.generateRouterPresetIni([
+    { filename: 'Qwen3 [Q4].gguf', fullPath: bracketFile, launchParams: null },
+    { filename: 'normal=model.gguf', fullPath: eqFile, launchParams: null },
+    { filename: 'default.gguf', fullPath: reservedFile, launchParams: null }
+  ], { nGpuLayers: 99, ctxSize: 4096, threads: 4, flashAttn: false, cacheTypeK: 'f16', cacheTypeV: 'f16' });
+
+  const content = fs.readFileSync(iniPath, 'utf8');
+  const headers = content.split('\n').filter(line => line.startsWith('['));
+  assert.equal(headers.length, 3);
+  assert.equal(headers[0], '[Qwen3-Q4]');
+  assert.equal(headers[1], '[normal-model]');
+  assert.match(headers[2], /^\[model-[0-9a-f]{8}\]$/);
+  assert.doesNotMatch(content, /^\[default\]$/mi);
+
+  assert.throws(
+    () => manager.generateRouterPresetIni([
+      { filename: 'Qwen3 [Q4].gguf', fullPath: bracketFile, launchParams: null },
+      { filename: 'Qwen3-Q4.gguf', fullPath: collideFile, launchParams: null }
+    ], { nGpuLayers: 99, ctxSize: 4096, threads: 4, flashAttn: false, cacheTypeK: 'f16', cacheTypeV: 'f16' }),
+    /API 别名重复/
+  );
+
+  for (const badAlias of ['bad]alias', 'bad[alias', 'bad=alias', 'bad\nalias', 'default', 'DEFAULT']) {
+    assert.throws(
+      () => manager.generateRouterPresetIni([
+        { filename: 'Qwen3 [Q4].gguf', fullPath: bracketFile, apiAlias: badAlias, launchParams: null }
+      ], { nGpuLayers: 99, ctxSize: 4096, threads: 4, flashAttn: false, cacheTypeK: 'f16', cacheTypeV: 'f16' }),
+      /API 别名不合法/
+    );
+  }
 
   manager.cleanup();
   await new Promise(resolve => setTimeout(resolve, 50));
