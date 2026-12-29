@@ -124,7 +124,9 @@ Llama.cpp 调度控制台适合以下场景：
 
 若无法访问 nodejs.org，请预先安装 Node.js 24 x64。设置 `LLAMA_NODE_MIRROR` 仅改变 ZIP 的首选下载源。
 
-1. 将便携版 ZIP 解压到任意可写目录，双击 `winLlamaCppDeck.exe`（若本机未安装 Node.js 24，首次启动会自动下载运行时）。
+下载 [v2.0.0 Windows x64 Lite 便携包](https://github.com/hshu1/winLlamaCppDeck/releases/tag/v2.0.0)，用 `Get-FileHash .\winLlamaCppDeck-v2.0.0-Lite-win-x64.zip -Algorithm SHA256` 核对发布页随附的 `SHA256SUMS.txt`。本版通过 Windows CI 和全新解压冒烟测试，启动器未签名。[验收结果与校验值](doc/verification/release-checklist.md#v200-验收记录)
+
+1. 将便携版 ZIP 解压到新的可写空目录，双击 `winLlamaCppDeck.exe`（若本机未安装 Node.js 24，首次启动会自动下载运行时）。
 2. 首次启动会自动打开浏览器设置页，点击「环境检测」按提示下载安装 `llama.cpp`，或手动选择已有的 `llama-server.exe`。
 3. 将 GGUF 模型放入 `models` 目录，或在设置中选择已有模型目录并保存。
 4. 回到主页选择模型与预设方案，点击启动服务即可使用。
@@ -295,7 +297,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ## 参与贡献
 
-[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [发布验收](doc/verification/release-checklist.md)
+[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [发布流程](doc/verification/release-checklist.md)
 
 ## License
 
