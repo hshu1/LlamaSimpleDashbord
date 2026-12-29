@@ -62,7 +62,7 @@ export default function Header({
           {/* 左侧标题 */}
           <div style={{ display: 'flex', alignItems: 'center' }}>
             <h1 style={{ fontSize: '18px', fontWeight: 800, letterSpacing: '-0.02em', margin: 0 }} className="gradient-text">
-              Llama.cpp 控制台
+              winLlamaCppDeck
             </h1>
           </div>
 

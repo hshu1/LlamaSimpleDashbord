@@ -6,9 +6,9 @@ dist/
 *.pvk
 
 # SQLite 个人数据库及 WAL / SHM 日志文件 (易变数据忽略，避免提交个人数据)
-server/config/lamma.db
-server/config/lamma.db-wal
-server/config/lamma.db-shm
+server/config/winllamacppdeck.db
+server/config/winllamacppdeck.db-wal
+server/config/winllamacppdeck.db-shm
 server/config/*.db*
 server/config/launcher-*.json
 server/config/download-queue.json*

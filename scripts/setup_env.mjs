@@ -18,7 +18,7 @@ const API_BASE = `https://api.github.com/repos/${REPO}`;
 
 function printHelp() {
   console.log(`
-LlamaSimpleDashbord 环境一键初始化脚本
+winLlamaCppDeck 环境一键初始化脚本
 自动创建 models/ 并安装 llama.cpp Windows 版，优先选择兼容的 CUDA 包，否则安装纯 CPU 包。
 
 用法:
@@ -96,7 +96,7 @@ function detectDriverCudaVersion() {
 function githubHeaders() {
   const headers = {
     'Accept': 'application/vnd.github+json',
-    'User-Agent': 'LlamaSimpleDashbord-Setup/1.0'
+    'User-Agent': 'winLlamaCppDeck-Setup/2.0'
   };
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -147,7 +147,7 @@ async function resolveReleaseViaWebFallback(requestedTag) {
     candidateTags = [{ tag: requestedTag, publishedAt: '' }];
   } else {
     const atomRes = await fetch(`https://github.com/${REPO}/releases.atom`, {
-      headers: { 'User-Agent': 'LlamaSimpleDashbord-Setup/1.0' }
+      headers: { 'User-Agent': 'winLlamaCppDeck-Setup/2.0' }
     });
     if (!atomRes.ok) throw new Error(`读取 releases.atom 失败 (${atomRes.status})`);
     const xml = await atomRes.text();
@@ -169,7 +169,7 @@ async function resolveReleaseViaWebFallback(requestedTag) {
   for (const { tag, publishedAt } of candidateTags) {
     const assetsUrl = `https://github.com/${REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`;
     const htmlRes = await fetch(assetsUrl, {
-      headers: { 'User-Agent': 'LlamaSimpleDashbord-Setup/1.0' }
+      headers: { 'User-Agent': 'winLlamaCppDeck-Setup/2.0' }
     });
     if (!htmlRes.ok) continue;
     const html = await htmlRes.text();
@@ -267,7 +267,7 @@ async function downloadFile(url, destPath, label) {
   console.log(`   URL: ${url}`);
 
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'LlamaSimpleDashbord-Setup/1.0' },
+    headers: { 'User-Agent': 'winLlamaCppDeck-Setup/2.0' },
     redirect: 'follow'
   });
   if (!res.ok || !res.body) {
@@ -344,7 +344,7 @@ async function main() {
   }
 
   console.log('============================================================');
-  console.log('  🦙 LlamaSimpleDashbord 同级运行环境初始化工具');
+  console.log('  🦙 winLlamaCppDeck 同级运行环境初始化工具');
   console.log('============================================================');
   console.log(`项目目录: ${PROJECT_ROOT}`);
   console.log(`工作根目录 (同级父目录): ${WORKSPACE_ROOT}`);

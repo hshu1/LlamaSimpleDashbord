@@ -1,18 +1,18 @@
-# Llama.cpp 调度控制台
+# winLlamaCppDeck
 
-> 面向本地 GGUF 模型管理、llama.cpp 进程调度与 HuggingFace 多源下载的轻量桌面控制台（Windows）。
+> Windows 上的 llama.cpp 调度与 GGUF 模型管理控制台。
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows-0078D4.svg)](https://github.com/hshu1/LlamaSimpleDashbord)
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078D4.svg)](https://github.com/hshu1/winLlamaCppDeck)
 [![Node.js](https://img.shields.io/badge/Node.js-24-339933.svg)](https://nodejs.org/)
-[![Windows CI](https://github.com/hshu1/LlamaSimpleDashbord/actions/workflows/windows.yml/badge.svg?branch=muti)](https://github.com/hshu1/LlamaSimpleDashbord/actions/workflows/windows.yml)
-[![Release](https://img.shields.io/github/v/release/hshu1/LlamaSimpleDashbord?include_prereleases)](https://github.com/hshu1/LlamaSimpleDashbord/releases)
+[![Windows CI](https://github.com/hshu1/winLlamaCppDeck/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/hshu1/winLlamaCppDeck/actions/workflows/windows.yml)
+[![Release](https://img.shields.io/github/v/release/hshu1/winLlamaCppDeck?include_prereleases)](https://github.com/hshu1/winLlamaCppDeck/releases)
 
 [快速开始](#快速开始) · [测试手册](TESTING.md) · [兼容性矩阵](doc/verification/README.md#引擎兼容性) · [更新日志](CHANGELOG.md)
 
 ## 测试验证
 
-2026-12-28 · Windows x64 · 开发版本地记录，未包含在已发布的 v1.2.0-muti 中。
+2026-12-28 · Windows x64 · 开发版验证记录。
 
 | 项目 | 实测结果 |
 |---|---|
@@ -122,18 +122,18 @@ Llama.cpp 调度控制台适合以下场景：
 
 便携包为超轻量包（约 1 MB），**不内置** Node.js、Python、推理引擎与模型。启动器依赖 Windows .NET Framework 4.x，启动时会自动检测本机 Node.js 24 (x64)，若缺失则先从 nodejs.org 获取官方 SHA-256 清单，再从国内镜像（失败回退官方源）下载 ZIP，校验通过后解压至 `runtime/node.exe`；模型下载由纯 Node.js 实现，无需 Python。
 
-若无法访问 nodejs.org，请预先安装 Node.js 24 x64。设置 `LLAMA_NODE_MIRROR` 仅改变 ZIP 的首选下载源。升级前请退出程序并备份便携版的 `config/`（源码版为 `server/config/`）。
+若无法访问 nodejs.org，请预先安装 Node.js 24 x64。设置 `LLAMA_NODE_MIRROR` 仅改变 ZIP 的首选下载源。
 
-1. 将便携版 ZIP 解压到任意可写目录，双击 `LlamaSimpleDashboard.exe`（若本机未安装 Node.js 24，首次启动会自动下载运行时）。
+1. 将便携版 ZIP 解压到任意可写目录，双击 `winLlamaCppDeck.exe`（若本机未安装 Node.js 24，首次启动会自动下载运行时）。
 2. 首次启动会自动打开浏览器设置页，点击「环境检测」按提示下载安装 `llama.cpp`，或手动选择已有的 `llama-server.exe`。
 3. 将 GGUF 模型放入 `models` 目录，或在设置中选择已有模型目录并保存。
 4. 回到主页选择模型与预设方案，点击启动服务即可使用。
 
-运行与升级说明：
+运行说明：
 
-- 再次双击 `LlamaSimpleDashboard.exe` 会停止旧实例（含推理服务与下载任务）并重新启动。
+- 再次双击 `winLlamaCppDeck.exe` 会停止旧实例（含推理服务与下载任务）并重新启动。
 - 关闭浏览器不会停止推理；关闭启动器窗口会最小化到系统托盘，右键托盘图标可重启、查看日志或退出。
-- 升级前请先从托盘退出并备份 `config`，仅替换 `LlamaSimpleDashboard.exe` 与 `app`，保留 `config`、`models`、`logs`、`llamacpp_cuda` 与 `runtime`。
+- v2.0.0 只支持全新安装。请解压到新的空目录，重新设置 llama.cpp 和 GGUF 路径。支持选择已有的引擎和模型文件。
 
 ### 准备推理引擎与模型
 
@@ -154,8 +154,8 @@ Llama.cpp 调度控制台适合以下场景：
 克隆并安装依赖：
 
 ```bash
-git clone -b muti https://github.com/hshu1/LlamaSimpleDashbord.git
-cd LlamaSimpleDashbord
+git clone -b main https://github.com/hshu1/winLlamaCppDeck.git
+cd winLlamaCppDeck
 npm ci
 ```
 
@@ -183,7 +183,7 @@ npm run build
 
 ### 数据库升级与离线恢复
 
-配置数据库仍为 `lamma.db`。已有数据库需要补表、补列或执行收藏迁移时，程序先创建包含已提交 WAL 数据的 SQLite 快照，并检查完整性。备份失败会中止升级，迁移写入失败会自动回滚。首次新建和正常重复启动不生成快照。
+配置数据库为 `winllamacppdeck.db`。已有数据库需要补表、补列或执行收藏迁移时，程序先创建包含已提交 WAL 数据的 SQLite 快照，并检查完整性。备份失败会中止升级，迁移写入失败会自动回滚。首次新建和正常重复启动不生成快照。
 
 便携版快照位于 `config/backups/`，源码版位于 `server/config/backups/`。备份可能包含 HF Token 等私密配置，请勿上传或分享。快照不会自动清理，仅覆盖 SQLite 数据，不包含 GGUF、下载队列等外部文件。
 
@@ -267,7 +267,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ### 推荐模型初始化参数与路由配置保存在哪里？
 
-内置推荐模型的初始参数与推荐收藏统一保存在只读模板 `server/defaultConfig/bookmarks.default.json` 中，用户通过控制台保存的专属模型参数统一持久化在 SQLite（源码版位于 `server/config/lamma.db`，便携版位于安装目录 `config/lamma.db`）。
+内置推荐模型的初始参数与推荐收藏统一保存在只读模板 `server/defaultConfig/bookmarks.default.json` 中，用户通过控制台保存的专属模型参数统一持久化在 SQLite（源码版位于 `server/config/winllamacppdeck.db`，便携版位于安装目录 `config/winllamacppdeck.db`）。
 
 单模型与多模型路由模式共享同一套参数优先级（从高到低）：**本次启动参数 > 控制台记忆的模型参数（SQLite） > 推荐模型初始化参数 > 全局默认值**。路由模式运行所需的 INI 文件仅在启动时动态生成于系统临时目录，服务停止后自动清理。
 
@@ -287,7 +287,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 - 可通过环境变量 `LLAMA_SERVER_EXECUTABLE` 指定 `llama-server.exe` 的绝对路径。
 - 控制台默认仅监听本机回环地址 `127.0.0.1:5175`，无需登录；准备引擎与模型后可完全离线使用。
-- 升级前保存的 HF Token 需在下载面板针对所用 HTTPS 镜像重新保存一次。
+- 如需访问受限模型，请在下载面板为所用 HTTPS 镜像重新配置 HF Token。
 
 ### 4. 便携版与源码版可以共存吗？
 

@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title LlamaSimpleDashbord - 环境一键初始化 (llama.cpp CUDA + models)
+title winLlamaCppDeck - 环境一键初始化 (llama.cpp CUDA + models)
 cd /d "%~dp0.."
 
 where node >nul 2>nul

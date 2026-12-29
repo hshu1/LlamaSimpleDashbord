@@ -9,7 +9,7 @@ function markerPath(directory, host, port) {
 }
 
 function pipeName(id) {
-  return '\\\\.\\pipe\\llama-dashboard-' + id;
+  return '\\\\.\\pipe\\winllamacppdeck-' + id;
 }
 
 // 只有成功绑定控制台端口的进程发布一次性的本机交接凭据。

@@ -1,6 +1,9 @@
 # 更新日志
 
-## 未发布
+## v2.0.0（未发布）
+
+- 产品统一命名为 `winLlamaCppDeck`，npm 包名为 `winllamacppdeck`。
+- v2.0.0 只支持全新安装。请解压到新的空目录并重新配置。新数据库文件为 `winllamacppdeck.db`。
 
 - 新增 ESLint、6 个模块的渐进式类型检查及 `npm run check`。
 - 新增可选的 Windows 启动器签名与验签。默认包和 CI 包仍未签名。
@@ -14,13 +17,13 @@
 | `eaf1a2c` | 引擎参数检测、HTTP 集成测试、配置保存失败回滚 |
 | `0211e15` | SQLite 迁移前备份、离线恢复、官方 Node.js 校验清单、进程及 GPU 验收 |
 
-升级前退出托盘程序并备份配置目录。无法访问 nodejs.org 时请预装 Node.js 24 x64。
+启动前请退出旧版托盘程序。无法访问 nodejs.org 时请预装 Node.js 24 x64。
 
-## [v1.2.0-muti](https://github.com/hshu1/LlamaSimpleDashbord/releases/tag/v1.2.0-muti) · 2026-12-28
+## v1.2.0-muti · 2026-12-28
 
 - 轻量便携包、运行时按需下载、纯 Node.js 下载器。
 - 环境检测、引擎更新、视觉投影及推荐参数。
 
-## [v1.1.0-muti](https://github.com/hshu1/LlamaSimpleDashbord/tree/v1.1.0-muti) · 2026-12-13
+## v1.1.0-muti · 2026-12-13
 
 - 修复后端边界问题，按 GGUF 能力限制启动参数。

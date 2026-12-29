@@ -11,7 +11,7 @@ const __dirname = path.dirname(__filename);
 const USER_CONFIG_DIR = configDir;
 const DEFAULT_CONFIG_DIR = path.join(__dirname, 'defaultConfig');
 
-const DB_PATH = path.join(USER_CONFIG_DIR, 'lamma.db');
+const DB_PATH = path.join(USER_CONFIG_DIR, 'winllamacppdeck.db');
 const DEFAULT_BOOKMARKS_JSON = path.join(DEFAULT_CONFIG_DIR, 'bookmarks.default.json');
 
 // 确保用户配置目录与默认配置目录存在

@@ -19,7 +19,7 @@ export default function App() {
     }
   }, []);
 
-  const [theme, setTheme] = useState(() => localStorage.getItem('lamma_theme') || 'system');
+  const [theme, setTheme] = useState(() => localStorage.getItem('winllamacppdeck_theme') || 'system');
   const [config, setConfig] = useState(null);
   const [configMeta, setConfigMeta] = useState({ isCustomized: false, overriddenKeys: [] });
   const [models, setModels] = useState([]);
@@ -72,7 +72,7 @@ export default function App() {
         setConfig(res.config);
         if (res.config.theme) {
           setTheme(res.config.theme);
-          localStorage.setItem('lamma_theme', res.config.theme);
+          localStorage.setItem('winllamacppdeck_theme', res.config.theme);
         }
         setConfigMeta({
           exeExists: res.validation?.exeExists,
@@ -422,7 +422,7 @@ export default function App() {
         setConfig(res.config);
         const resetTheme = res.config?.theme || 'system';
         setTheme(resetTheme);
-        localStorage.setItem('lamma_theme', resetTheme);
+        localStorage.setItem('winllamacppdeck_theme', resetTheme);
         setPresetResetVersion(version => version + 1);
         setConfigMeta({
           isCustomized: false,
@@ -575,7 +575,7 @@ export default function App() {
   // 切换并持久化主题
   const handleThemeChange = async (newTheme) => {
     setTheme(newTheme);
-    localStorage.setItem('lamma_theme', newTheme);
+    localStorage.setItem('winllamacppdeck_theme', newTheme);
     try {
       await handleSaveConfig({ theme: newTheme });
     } catch (e) {

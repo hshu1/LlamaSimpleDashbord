@@ -61,7 +61,6 @@ export function searchForLlamaServer() {
     return findFileInDir(engine, targetBin) || path.join(engine, targetBin);
   }
   const candidateBases = [
-    path.join(workspaceRoot, 'lamma'),
     path.join(workspaceRoot, 'llama'),
     path.join(workspaceRoot, 'bin'),
     workspaceRoot,
@@ -77,7 +76,7 @@ export function searchForLlamaServer() {
     }
   }
 
-  return path.join(workspaceRoot, 'lamma', targetBin);
+  return path.join(workspaceRoot, 'llama', targetBin);
 }
 
 /**

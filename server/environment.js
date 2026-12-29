@@ -123,7 +123,7 @@ async function get(url, timeout, stage, signal) {
   try {
     response = await fetch(url, {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
-      headers: { 'User-Agent': 'LlamaSimpleDashbord-Setup/1.0' }
+      headers: { 'User-Agent': 'winLlamaCppDeck-Setup/2.0' }
     });
   } catch (err) {
     throw new Error(stage + '无法连接 GitHub，请检查网络后重试（' + (err.cause?.code || err.message) + '）', { cause: err });

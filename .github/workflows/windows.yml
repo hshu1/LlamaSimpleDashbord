@@ -50,7 +50,7 @@ jobs:
       - run: npm run build
       - name: Compile launcher
         run: |
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$env:RUNNER_TEMP\Launcher.exe" packaging\Launcher.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$env:RUNNER_TEMP\winLlamaCppDeck.exe" packaging\Launcher.cs
 
   portable:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

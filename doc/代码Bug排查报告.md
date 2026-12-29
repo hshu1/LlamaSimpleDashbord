@@ -1,4 +1,4 @@
-# LlamaSimpleDashbord 代码 Bug 排查报告
+# winLlamaCppDeck 代码 Bug 排查报告
 
 审查日期为 2026-12-10。审查对象为当时的本地工作树，包含尚未提交的修改。
 

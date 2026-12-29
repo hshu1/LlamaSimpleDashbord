@@ -829,7 +829,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       }}
                       className="input-text"
                       style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}
-                      placeholder={String.raw`例如: D:\99_lamma\lamma\llama-b9994-bin-win-cuda-13.3-x64\llama-server.exe`}
+                      placeholder={String.raw`例如: D:\llama.cpp\llama-server.exe`}
                     />
                   </div>
 
@@ -877,7 +877,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       onChange={(e) => setFormData({ ...formData, modelsPath: e.target.value })}
                       className="input-text"
                       style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}
-                      placeholder={String.raw`例如: D:\99_lamma\models`}
+                      placeholder={String.raw`例如: D:\models`}
                     />
                   </div>
 

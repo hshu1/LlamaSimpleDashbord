@@ -23,7 +23,7 @@ if "%DASHBOARD_EXIT%"=="75" (
 )
 if "%DASHBOARD_EXIT%"=="0" exit /b 0
 echo.
-echo [ERROR] Dashboard stopped with exit code %DASHBOARD_EXIT%.
+echo [ERROR] winLlamaCppDeck stopped with exit code %DASHBOARD_EXIT%.
 pause
 exit /b %DASHBOARD_EXIT%
 

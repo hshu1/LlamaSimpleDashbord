@@ -1,7 +1,7 @@
 {
-  "name": "lamma-manage",
-  "version": "1.2.0-muti",
-  "description": "Llama.cpp WebUI Console & HuggingFace Model Manager",
+  "name": "winllamacppdeck",
+  "version": "2.0.0",
+  "description": "Windows control deck for llama.cpp and GGUF models",
   "license": "MIT",
   "type": "module",
   "scripts": {

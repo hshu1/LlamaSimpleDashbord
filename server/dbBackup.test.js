@@ -10,7 +10,7 @@ import { restore, snapshot } from './dbBackup.js';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), '旧版配置-'));
-  const file = path.join(dir, 'lamma.db');
+  const file = path.join(dir, 'winllamacppdeck.db');
   const backups = path.join(dir, 'backups');
   const connections = [];
   t.after(() => {
@@ -102,7 +102,7 @@ test('new database has no backup and invalid restore cannot replace it', async t
   fs.mkdirSync(backups);
   fs.writeFileSync(path.join(backups, 'migration-bad.db'), 'corrupt');
   await assert.rejects(restore(file, 'migration-bad.db'));
-  await assert.rejects(restore(file, '../lamma.db'));
+  await assert.rejects(restore(file, '../winllamacppdeck.db'));
   assert.equal(setting(open()), 'keep');
 });
 
@@ -116,7 +116,7 @@ test('portable restore targets sibling config even outside launcher environment'
   for (const name of ['restoreDb.mjs', 'dbBackup.js', 'paths.js']) {
     fs.copyFileSync(new URL(name, import.meta.url), path.join(server, name));
   }
-  const target = path.join(config, 'lamma.db');
+  const target = path.join(config, 'winllamacppdeck.db');
   const db = open(() => new DatabaseSync(target));
   db.exec(legacy);
   const saved = snapshot(target, 'migration');

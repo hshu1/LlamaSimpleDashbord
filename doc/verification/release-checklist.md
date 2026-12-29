@@ -4,7 +4,7 @@
 
 记录通过、失败、未执行或不适用，附 Actions 链接或脱敏结果。未执行的项目保留为空。
 
-- [ ] [Windows CI](https://github.com/hshu1/LlamaSimpleDashbord/actions/workflows/windows.yml) 对应本次提交，测试、前端构建、启动器编译均通过
+- [ ] [Windows CI](https://github.com/hshu1/winLlamaCppDeck/actions/workflows/windows.yml) 对应本次提交，测试、前端构建、启动器编译均通过
 - [ ] 旧库副本升级、迁移失败回滚、[离线恢复](../../README.md#数据库升级与离线恢复)通过，别名、参数和收藏保留
 - [ ] [实机验证](../../TESTING.md#实机验证)通过，记录引擎版本、进程退出和端口释放
 - [ ] GPU 或路由改动已复测长上下文、切换及显存回落

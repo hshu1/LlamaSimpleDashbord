@@ -25,7 +25,7 @@ sealed class Dashboard : Form {
     readonly object downloadLock = new object();
     bool ready, exiting, restarting, stopping, preparing, first;
     readonly object logLock = new object();
-    string LogPath { get { return Path.Combine(root, @"logs\dashboard.log"); } }
+    string LogPath { get { return Path.Combine(root, @"logs\winllamacppdeck.log"); } }
 
     static readonly Color BgPrimary = Color.FromArgb(3, 105, 161);
     static readonly Color BgStart = Color.FromArgb(4, 120, 87);
@@ -60,7 +60,7 @@ sealed class Dashboard : Form {
         Controls.Add(button);
     }
     Dashboard() {
-        Text = "LlamaSimpleDashboard";
+        Text = "winLlamaCppDeck";
         Icon = SystemIcons.Application;
         Font = new Font("Microsoft YaHei UI", 10);
         BackColor = Color.FromArgb(15, 23, 42);
@@ -257,7 +257,7 @@ sealed class Dashboard : Form {
     }
     string FetchText(string url, int timeoutMs) {
         var req = (HttpWebRequest)WebRequest.Create(url);
-        req.UserAgent = "LlamaSimpleDashboard-Launcher/1.0";
+        req.UserAgent = "winLlamaCppDeck-Launcher/2.0";
         req.AllowAutoRedirect = false;
         req.Timeout = timeoutMs;
         req.ReadWriteTimeout = timeoutMs;
@@ -273,7 +273,7 @@ sealed class Dashboard : Form {
     }
     void DownloadFileWithProgress(string url, string destPath, string mirrorName, string fileName) {
         var req = (HttpWebRequest)WebRequest.Create(url);
-        req.UserAgent = "LlamaSimpleDashboard-Launcher/1.0";
+        req.UserAgent = "winLlamaCppDeck-Launcher/2.0";
         req.Timeout = 30000;
         req.ReadWriteTimeout = 30000;
         lock (downloadLock) activeDownload = req;
@@ -413,7 +413,7 @@ sealed class Dashboard : Form {
         try {
             foreach (string dir in new [] {"config", "logs", "models", "llamacpp_cuda"})
                 Directory.CreateDirectory(Path.Combine(root, dir));
-            first = !File.Exists(Path.Combine(root, @"config\lamma.db"));
+            first = !File.Exists(Path.Combine(root, @"config\winllamacppdeck.db"));
             if (!File.Exists(Path.Combine(root, @"app\dist\index.html"))) {
                 preparing = false;
                 throw new IOException("请完整解压发布包，缺少前端文件。");
@@ -475,7 +475,7 @@ sealed class Dashboard : Form {
             var p = new Process { StartInfo = info, EnableRaisingEvents = true };
             p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
                 Log(e.Data);
-                if (e.Data == "DASHBOARD_READY") OnUi(delegate {
+                if (e.Data == "WINLLAMACPPDECK_READY") OnUi(delegate {
                     if (child != p || exiting || restarting || stopping || p.HasExited) return;
                     SetRunningUi();
                     Launch(Url + (first ? "#setup" : ""));

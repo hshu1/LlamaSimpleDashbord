@@ -1,6 +1,6 @@
 # 参与贡献
 
-1. 从 `muti` 创建分支，使用 Windows x64 和 Node.js 24。
+1. 从 `main` 创建分支，使用 Windows x64 和 Node.js 24。
 2. 运行 `npm ci`、`npm run check` 和 `git diff --check`。修改打包流程时另跑[签名测试](TESTING.md#签名流程)。
 3. PR 附复现步骤、测试结果和未测范围。按改动补充[专项验证](TESTING.md)。
 

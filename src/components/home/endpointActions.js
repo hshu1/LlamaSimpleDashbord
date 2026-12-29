@@ -97,9 +97,9 @@ export function endpointActions({ config, serverStatus, isRunning, onClearLogs, 
 
     // 清理 LocalStorage (保留主题)
     try {
-      const savedTheme = localStorage.getItem('lamma_theme');
+      const savedTheme = localStorage.getItem('winllamacppdeck_theme');
       localStorage.clear();
-      if (savedTheme) localStorage.setItem('lamma_theme', savedTheme);
+      if (savedTheme) localStorage.setItem('winllamacppdeck_theme', savedTheme);
     } catch (e) {
       console.warn('Clear localStorage failed:', e);
     }

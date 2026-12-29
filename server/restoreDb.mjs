@@ -6,5 +6,5 @@ if (process.argv.length !== 4 || !['--offline', '--offline-portable'].includes(p
 }
 process.env.LLAMA_DESKTOP = process.argv[2] === '--offline-portable' ? '1' : '0';
 const { configDir } = await import('./paths.js');
-await restore(path.join(configDir, 'lamma.db'), process.argv[3]);
+await restore(path.join(configDir, 'winllamacppdeck.db'), process.argv[3]);
 console.log('数据库已恢复。');

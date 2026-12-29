@@ -11,7 +11,7 @@
 **验签**无需私钥。解压后替换实际路径，核对输出的发布者与时间戳。未签名、证书不受信任或缺少时间戳均返回非零退出码。
 
 ```powershell
-npm run verify:signature -- "D:\Apps\LlamaSimpleDashboard.exe"
+npm run verify:signature -- "D:\Apps\winLlamaCppDeck.exe"
 ```
 
 **签署**需要 Windows 个人证书库内的代码签名证书及私钥访问权限。以证书提供方的 HTTPS RFC 3161 地址替换示例值。

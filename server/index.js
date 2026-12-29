@@ -1227,7 +1227,7 @@ if (isDev) {
       <html lang="zh-CN">
       <head>
         <meta charset="UTF-8" />
-        <title>未检测到前端构建产物 - Llama.cpp 控制台</title>
+        <title>未检测到前端构建产物 - winLlamaCppDeck</title>
         <style>
           body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
           .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 32px; max-width: 520px; text-align: center; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3); }
@@ -1252,7 +1252,7 @@ if (isDev) {
 // Source and portable installations share only the Windows handoff marker.
 let registrationDir = configDir;
 if (process.platform === 'win32' && process.env.LOCALAPPDATA && Number(PORT) === 5175) {
-  const shared = path.join(process.env.LOCALAPPDATA, 'LlamaSimpleDashboard');
+  const shared = path.join(process.env.LOCALAPPDATA, 'winLlamaCppDeck');
   try {
     fs.mkdirSync(shared, { recursive: true });
     registrationDir = shared;
@@ -1271,7 +1271,7 @@ server.once('listening', () => {
     // Desktop owns this child. Closing its stdin also handles a launcher crash.
     process.stdin.once('end', shutdown);
     process.stdin.resume();
-    console.log('DASHBOARD_READY');
+    console.log('WINLLAMACPPDECK_READY');
   }
   if (!isDev && !process.env.LLAMA_SOURCE_CONSOLE) console.log(`控制台已启动 http://127.0.0.1:${server.address().port}`);
   if (process.platform === 'win32' && process.env.LLAMA_OPEN_BROWSER === '1') {

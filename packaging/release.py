@@ -10,7 +10,7 @@
   4. .NET Framework 4.x 编译器 (%WINDIR%/Microsoft.NET/Framework64/v4.0.30319/csc.exe)，用于编译 Launcher.cs
 
 二、Lite 版本压缩包内会自动包含的内容：
-  1. LlamaSimpleDashboard.exe : 由 packaging/Launcher.cs 编译的桌面启动器（系统托盘 + 自动检测/下载 Node.js 24 运行时）
+  1. winLlamaCppDeck.exe : 由 packaging/Launcher.cs 编译的桌面启动器（系统托盘 + 自动检测/下载 Node.js 24 运行时）
   2. app/                     : 前端构建产物 dist/、后端 server/*.js|*.mjs（含原生 Node 下载器）及辅助脚本、默认配置、生产依赖 node_modules
   3. LICENSE 与 使用说明.txt
 
@@ -38,7 +38,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'release'
-APP = 'LlamaSimpleDashboard'
+APP = 'winLlamaCppDeck'
 VERSION_RE = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$')
 
 
@@ -46,7 +46,7 @@ def normalize_version(raw):
     text = (raw or '').strip()
     match = VERSION_RE.match(text)
     if not match:
-        raise ValueError(f'无效版本号: {raw}（期望格式如 1.2.0 或 1.2.0-muti）')
+        raise ValueError(f'无效版本号: {raw}（期望格式如 2.0.0 或 2.1.0-rc.1）')
     return f'{match.group(1)}.{match.group(2)}.{match.group(3)}{match.group(4) or ""}'
 
 
@@ -67,41 +67,21 @@ def bump_version(base, part):
     return f'{major}.{minor}.{patch}{suffix}'
 
 
-def run_git(*args):
-    proc = subprocess.run(
-        ['git', *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding='utf-8'
-    )
-    if proc.returncode != 0:
-        return None
-    return proc.stdout.strip()
-
-
 def read_pkg_version():
     return json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))['version']
 
 
 def resolve_version(args):
+    package_version = normalize_version(read_pkg_version())
+    if os.environ.get('GITHUB_REF_TYPE') == 'tag':
+        tag = os.environ['GITHUB_REF_NAME']
+        if normalize_version(tag) != package_version or args.version or args.bump:
+            raise ValueError(f'发布标签 {tag} 与 package.json 版本 {package_version} 不一致')
     if args.version:
         return normalize_version(args.version), 'cli'
-    exact_tag = run_git('describe', '--tags', '--exact-match', 'HEAD')
-    latest_tag = exact_tag or run_git('describe', '--tags', '--abbrev=0')
     if args.bump:
-        if latest_tag and VERSION_RE.match(latest_tag):
-            base = normalize_version(latest_tag)
-            source = f'bump({args.bump}) from tag {latest_tag}'
-        else:
-            base = normalize_version(read_pkg_version())
-            source = f'bump({args.bump}) from package.json'
-        return bump_version(base, args.bump), source
-    if exact_tag and VERSION_RE.match(exact_tag):
-        return normalize_version(exact_tag), f'git tag {exact_tag}'
-    if latest_tag and VERSION_RE.match(latest_tag):
-        return normalize_version(latest_tag), f'latest git tag {latest_tag}'
-    return normalize_version(read_pkg_version()), 'package.json'
+        return bump_version(package_version, args.bump), f'bump({args.bump}) from package.json'
+    return package_version, 'package.json'
 
 
 def update_json_version(path, version, update_lock_root=False):
@@ -251,9 +231,9 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--sign', action='store_true', help='使用 Windows 证书库签署启动器，验签失败时中止')
     mode.add_argument('--verify-exe', type=Path, help='仅验证指定 EXE 的签名和时间戳，无需私钥')
-    parser.add_argument('--version', help='显式指定版本号（如 1.2.0 或 1.2.0-muti，可带 v 前缀）')
+    parser.add_argument('--version', help='显式指定版本号（如 2.0.0 或 2.1.0-rc.1，可带 v 前缀）')
     parser.add_argument('--bump', choices=('patch', 'minor', 'major'),
-                        help='基于最新 Git Tag 自动递增版本号（保留 -muti 等后缀）')
+                        help='基于 package.json 自动递增版本号')
     parser.add_argument('--sync-pkg', action='store_true',
                         help='将解析后的版本号同步写回 package.json 和 package-lock.json')
     parser.add_argument('--dry-run', action='store_true',
