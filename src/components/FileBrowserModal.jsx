@@ -7,7 +7,6 @@ import {
   HardDrive, 
   ArrowUp, 
   Check, 
-  Sparkles, 
   Terminal, 
   ExternalLink,
   ChevronRight,

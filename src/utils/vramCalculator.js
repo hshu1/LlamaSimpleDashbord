@@ -27,7 +27,6 @@
  */
 export function estimateFullContextVram({
   modelSizeBytes = 0,
-  modelFilename = '',
   nGpuLayers = 99,
   ctxSize = 8000,
   batchSize = 2048,
@@ -123,8 +122,8 @@ export function estimateFullContextVram({
   const mmprojTotalGB = mmprojWeightGB + mmprojComputeGB;
 
   // --- 8. 总显存与总内存分配 (修正点3: KV Cache 整体归属) ---
-  let totalVramGB = 0;
-  let totalRamGB = 0;
+  let totalVramGB;
+  let totalRamGB;
 
   if (!isGpuOffload) {
     // 纯 CPU 模式 (nGpuLayers = 0)

@@ -3,12 +3,7 @@ import {
   X, 
   RotateCcw, 
   Trash2, 
-  Check, 
-  Layers, 
-  Sparkles, 
   AlertTriangle, 
-  CheckSquare, 
-  Square,
   Bookmark,
   Sliders
 } from 'lucide-react';

@@ -48,7 +48,6 @@ import {
   deleteBookmark, 
   updateBookmarkSize,
   resetBookmarksToDefault,
-  getUserPresets,
   saveUserPreset,
   deleteUserPreset,
   resetUserPresets,

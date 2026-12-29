@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -189,7 +190,45 @@ def move_replace(src, dest, retries=5, delay=0.5):
             time.sleep(delay)
 
 
-def archive(base, edition, version):
+def signing_config():
+    thumbprint = os.environ.get('LLAMA_SIGN_THUMBPRINT', '').replace(' ', '').upper()
+    if not re.fullmatch('[0-9A-F]{40}', thumbprint):
+        raise ValueError('请设置 LLAMA_SIGN_THUMBPRINT（Windows 证书指纹，40 位十六进制）')
+    timestamp = os.environ.get('LLAMA_TIMESTAMP_URL', '').strip()
+    url = urlsplit(timestamp)
+    if url.scheme != 'https' or not url.hostname or url.username is not None or url.fragment:
+        raise ValueError('请设置 LLAMA_TIMESTAMP_URL（HTTPS RFC 3161 时间戳服务）')
+    store = os.environ.get('LLAMA_SIGN_STORE', 'CurrentUser')
+    if store not in ('CurrentUser', 'LocalMachine'):
+        raise ValueError('LLAMA_SIGN_STORE 仅支持 CurrentUser 或 LocalMachine')
+    return find_signtool(), thumbprint, timestamp, store
+
+
+def find_signtool():
+    sdk = Path(os.environ['ProgramFiles(x86)']) / 'Windows Kits/10/bin'
+    versions = [p for p in sdk.glob('*/x64/signtool.exe')
+                if re.fullmatch(r'\d+(?:\.\d+)+', p.parents[1].name)]
+    if not versions:
+        raise FileNotFoundError('未找到 Windows SDK x64 SignTool，请安装 Windows SDK 签名工具')
+    return max(versions, key=lambda p: tuple(map(int, p.parents[1].name.split('.'))))
+
+
+def sign_launcher(exe, config):
+    tool, thumbprint, timestamp, store = config
+    # /sha1 selects a certificate in the Windows store. Both digests use SHA-256.
+    subprocess.run([
+        tool, 'sign', '/s', 'My', *(['/sm'] if store == 'LocalMachine' else []),
+        '/sha1', thumbprint, '/fd', 'SHA256', '/tr', timestamp, '/td', 'SHA256', exe
+    ], check=True, timeout=180)
+
+
+def verify_launcher(exe, tool):
+    # /tw makes a missing timestamp a warning. Any nonzero exit blocks publication.
+    subprocess.run([tool, 'verify', '/pa', '/all', '/tw', '/v', exe],
+                   check=True, timeout=90)
+
+
+def archive(base, edition, version, signing=None):
     name = f'{APP}-v{version}-{edition}-win-x64.zip'
     temp = base.parent/name
     with ZipFile(temp, 'w', ZIP_DEFLATED, compresslevel=6) as out:
@@ -200,6 +239,8 @@ def archive(base, edition, version):
         with tempfile.TemporaryDirectory(prefix='verify dashboard ') as check:
             out.extractall(check)
             extracted = Path(check)/APP
+            if signing:
+                verify_launcher(extracted/(APP + '.exe'), signing[0])
             subprocess.run(['node', 'packaging/smoke.mjs', extracted, edition], check=True, timeout=160)
     move_replace(temp, OUT/name)
     print(OUT/name, flush=True)
@@ -207,6 +248,9 @@ def archive(base, edition, version):
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Build Windows x64 portable Lite package.')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--sign', action='store_true', help='使用 Windows 证书库签署启动器，验签失败时中止')
+    mode.add_argument('--verify-exe', type=Path, help='仅验证指定 EXE 的签名和时间戳，无需私钥')
     parser.add_argument('--version', help='显式指定版本号（如 1.2.0 或 1.2.0-muti，可带 v 前缀）')
     parser.add_argument('--bump', choices=('patch', 'minor', 'major'),
                         help='基于最新 Git Tag 自动递增版本号（保留 -muti 等后缀）')
@@ -214,18 +258,30 @@ def parse_args():
                         help='将解析后的版本号同步写回 package.json 和 package-lock.json')
     parser.add_argument('--dry-run', action='store_true',
                         help='仅预览版本号和输出文件名，不修改文件或打包')
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.verify_exe and (args.version or args.bump or args.sync_pkg or args.dry_run):
+        parser.error('--verify-exe 不能与打包参数一起使用')
+    return args
 
 
 def main():
-    os.chdir(ROOT)
     args = parse_args()
+    if args.verify_exe:
+        exe = args.verify_exe.resolve(strict=True)
+        if not exe.is_file() or exe.suffix.lower() != '.exe':
+            raise ValueError('请选择 EXE 文件')
+        verify_launcher(exe, find_signtool())
+        return
+    os.chdir(ROOT)
     version, source = resolve_version(args)
-    archive_name = f'{APP}-v{version}-Lite-win-x64.zip'
+    edition = 'Lite-Signed' if args.sign else 'Lite'
+    archive_name = f'{APP}-v{version}-{edition}-win-x64.zip'
     print(f'Release version: {version} (source: {source})', flush=True)
     print(f'Target archive:  {OUT / archive_name}', flush=True)
+    print('Launcher signing: ' + ('required' if args.sign else 'unsigned'), flush=True)
     if args.dry_run:
         return
+    signing = signing_config() if args.sign else None
     if args.sync_pkg:
         sync_package_versions(version)
         print('Synced version to package.json and package-lock.json', flush=True)
@@ -236,8 +292,17 @@ def main():
         base = Path(staging)/APP
         base.mkdir()
         assemble(base, version)
-        archive(base, 'Lite', version)
+        if signing:
+            sign_launcher(base/(APP + '.exe'), signing)
+        archive(base, edition, version, signing)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (ValueError, FileNotFoundError) as error:
+        raise SystemExit(str(error)) from None
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f'{Path(error.cmd[0]).name} failed (exit {error.returncode})') from None
+    except subprocess.TimeoutExpired as error:
+        raise SystemExit(f'{Path(error.cmd[0]).name} timed out') from None

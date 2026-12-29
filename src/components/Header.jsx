@@ -1,16 +1,8 @@
 import React from 'react';
 import { 
-  Server, 
-  Cpu, 
-  HardDrive, 
   DownloadCloud, 
   Settings, 
   ExternalLink, 
-  Copy, 
-  Plus, 
-  Play, 
-  Square,
-  Sparkles,
   Sun,
   Moon,
   Monitor

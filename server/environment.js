@@ -126,7 +126,7 @@ async function get(url, timeout, stage, signal) {
       headers: { 'User-Agent': 'LlamaSimpleDashbord-Setup/1.0' }
     });
   } catch (err) {
-    throw new Error(stage + '无法连接 GitHub，请检查网络后重试（' + (err.cause?.code || err.message) + '）');
+    throw new Error(stage + '无法连接 GitHub，请检查网络后重试（' + (err.cause?.code || err.message) + '）', { cause: err });
   }
   if (!response.ok) {
     await response.body?.cancel();
@@ -236,7 +236,7 @@ export async function listRecentWindowsBuilds(arch, driverOrPromise, limit = 5, 
     if (out.length) return out;
     throw new Error(problem);
   } catch (err) {
-    throw new Error(reason + '；官方发布页备用查询失败：' + err.message + '。也可手动解压官方安装包后选择 llama-server.exe');
+    throw new Error(reason + '；官方发布页备用查询失败：' + err.message + '。也可手动解压官方安装包后选择 llama-server.exe', { cause: err });
   }
 }
 
@@ -260,7 +260,7 @@ export async function resolveWindowsBuild(arch, driver, report, signal, requeste
       const build = verifiedBuild([{ tag_name: tag, assets: parseWindowsAssets(listing, tag) }], arch, driver, requestedCuda);
       return { ...build, tag, dirName: buildDirName(build.assets, tag) };
     } catch (err) {
-      throw new Error(reason + '；官方发布页备用查询失败：' + err.message);
+      throw new Error(reason + '；官方发布页备用查询失败：' + err.message, { cause: err });
     }
   }
 
@@ -291,7 +291,7 @@ export async function resolveWindowsBuild(arch, driver, report, signal, requeste
     }
     throw new Error(problem);
   } catch (err) {
-    throw new Error(reason + '；官方发布页备用查询失败：' + err.message + '。也可手动解压官方安装包后选择 llama-server.exe');
+    throw new Error(reason + '；官方发布页备用查询失败：' + err.message + '。也可手动解压官方安装包后选择 llama-server.exe', { cause: err });
   }
 }
 

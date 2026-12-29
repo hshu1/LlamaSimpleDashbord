@@ -8,18 +8,30 @@ Windows x64，Node.js 24，在仓库根目录打开 PowerShell。使用新会话
 
 ```powershell
 npm ci
-npm test
-npm run build
+npm run check
 npm run test:coverage
 ```
 
 | 检查 | 通过条件 | 证据 |
 |---|---|---|
+| `npm run lint` | ESLint 零错误、零警告 | [规则](eslint.config.js) |
+| `npm run typecheck` | 6 个 JS 模块严格检查，无编译输出 | [范围](tsconfig.json) |
 | 常规测试 | 失败数为 0，无需 GPU 和模型 | [Windows CI](.github/workflows/windows.yml) |
 | 前端构建 | 退出码 0，生成 `dist/` | [构建脚本](packaging/frontend.mjs) |
 | 覆盖率 | 输出行、分支、函数统计，不设门槛 | [统计范围](doc/verification/README.md#覆盖率) |
 
 推送或 PR 运行 Windows 检查，报告 `windows-test-results` 含文本和 JUnit XML。手动触发或推送 `v*` 标签时额外生成 `verified-portable`（ZIP 与 SHA-256）。两类产物保留 14 天。
+
+`npm run check` 依次执行 lint、类型检查、常规测试和生产构建。
+
+## 签名流程
+
+```powershell
+python -P -m unittest discover -s packaging -p "test_*.py"
+npm run release:signed -- --dry-run
+```
+
+[6 项离线测试](packaging/test_signing.py)使用模拟签名工具，覆盖参数、证书库、时间戳、签名失败、验签警告与旧包保护。预览只显示目标文件名。正式签署后按[验签步骤](SECURITY.md#windows-签名与验签)复核。
 
 ## 实机验证
 

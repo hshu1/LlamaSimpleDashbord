@@ -7,10 +7,19 @@ const run = promisify(execFile);
 const required = ['--models-preset', '--models-max'];
 const optional = ['--no-models-autoload', '--sleep-idle-seconds', '--webui-mcp-proxy',
   '--flash-attn', '--cache-type-k', '--cache-type-v', '--mmproj', '--embeddings', '--reranking'];
+/**
+ * @typedef {{router: 'supported' | 'unsupported' | 'unknown', missing: string[], unavailable: string[]}} Compatibility
+ */
+/** @returns {Compatibility} */
 const unknown = () => ({ router: 'unknown', missing: [], unavailable: [] });
 
+/**
+ * @param {string} text
+ * @returns {Compatibility}
+ */
 export function parseServerHelp(text) {
   const flags = new Set();
+  // eslint-disable-next-line no-control-regex -- ANSI escape sequences
   for (const line of text.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {
     // Read only option declarations, including comma-separated aliases.
     const declaration = line.trimStart().match(/^-{1,2}[\w-]+(?:,\s*-{1,2}[\w-]+)*/)?.[0];
@@ -23,7 +32,15 @@ export function parseServerHelp(text) {
 }
 
 // One entry, invalidated on executable replacement. Never persist probe data in user settings.
+/** @type {{key: string, result: Compatibility} | undefined} */
 let cached;
+
+/**
+ * @param {string} file
+ * @param {AbortSignal} [signal]
+ * @param {boolean} [refresh]
+ * @returns {Promise<Compatibility>}
+ */
 export async function inspectCompatibility(file, signal, refresh = false) {
   try {
     signal?.throwIfAborted();
@@ -43,6 +60,10 @@ export async function inspectCompatibility(file, signal, refresh = false) {
   }
 }
 
+/**
+ * @param {Compatibility} report
+ * @param {{modelsAutoload?: boolean, sleepIdleSeconds?: number} | null} [options]
+ */
 export function checkRouterOptions(report, options = {}) {
   if (report.router === 'unknown') return;
   const missing = [...report.missing];

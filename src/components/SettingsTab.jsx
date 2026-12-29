@@ -5,24 +5,15 @@ import {
   CheckCircle2, 
   AlertCircle, 
   FolderOpen, 
-  Code, 
   Copy, 
-  ExternalLink, 
-  ShieldCheck, 
   Globe,
   Sparkles,
   Download,
   RefreshCw,
   FolderSearch,
-  FileCode,
-  HardDrive,
   Database,
   RotateCcw,
-  Palette,
-  Sun,
-  Moon,
   Monitor,
-  Check,
   X
 } from 'lucide-react';
 import { api } from '../api/client.js';
@@ -106,7 +97,6 @@ export default function SettingsModal({
   theme = 'system',
   onSaveConfig,
   onResetConfig,
-  onOpenFolder,
   addToast
 }) {
   const [activeTab, setActiveTab] = useState('core');
@@ -839,7 +829,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       }}
                       className="input-text"
                       style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}
-                      placeholder="例如: D:\99_lamma\lamma\llama-b9994-bin-win-cuda-13.3-x64\llama-server.exe"
+                      placeholder={String.raw`例如: D:\99_lamma\lamma\llama-b9994-bin-win-cuda-13.3-x64\llama-server.exe`}
                     />
                   </div>
 
@@ -887,7 +877,7 @@ curl ${currentEndpoint}/v1/chat/completions \\
                       onChange={(e) => setFormData({ ...formData, modelsPath: e.target.value })}
                       className="input-text"
                       style={{ fontFamily: 'var(--font-mono)', fontSize: '12.5px', padding: '7px 10px' }}
-                      placeholder="例如: D:\99_lamma\models"
+                      placeholder={String.raw`例如: D:\99_lamma\models`}
                     />
                   </div>
 

@@ -1,6 +1,9 @@
 node_modules/
 /release/
 dist/
+*.pfx
+*.p12
+*.pvk
 
 # SQLite 个人数据库及 WAL / SHM 日志文件 (易变数据忽略，避免提交个人数据)
 server/config/lamma.db

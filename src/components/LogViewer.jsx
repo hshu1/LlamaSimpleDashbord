@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { copyText } from '../utils/clipboard.js';
-import { Terminal, Trash2, Copy, ArrowDown, Search, Filter, ShieldAlert } from 'lucide-react';
+import { Terminal, Trash2, Copy, ArrowDown, Search } from 'lucide-react';
 
 export default function LogViewer({ logs = [], onClear, addToast, title = '实时终端输出' }) {
   const [filter, setFilter] = useState('all'); // all, stdout, stderr, sys

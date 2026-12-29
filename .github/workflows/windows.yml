@@ -18,6 +18,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Test signing safeguards
+        run: python -P -m unittest discover -s packaging -p "test_*.py"
       - name: Check JavaScript syntax
         run: |
           Get-ChildItem server,scripts,packaging,src/utils -Recurse -File -Include *.js,*.mjs | ForEach-Object {
@@ -63,7 +67,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
-      - name: Build and smoke-test portable ZIP
+      - name: Build and smoke-test unsigned portable ZIP
         run: |
           npm run release
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -71,7 +75,7 @@ jobs:
           if ($zip.Count -ne 1) { throw 'Expected one portable ZIP' }
           $hash = (Get-FileHash -LiteralPath $zip[0].FullName -Algorithm SHA256).Hash
           "$hash  $($zip[0].Name)" | Set-Content release/SHA256SUMS.txt -Encoding ascii
-          "### Portable smoke test passed" >> $env:GITHUB_STEP_SUMMARY
+          "### Portable smoke test passed (unsigned launcher)" >> $env:GITHUB_STEP_SUMMARY
           "    $hash  $($zip[0].Name)" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:

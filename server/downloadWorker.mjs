@@ -157,6 +157,7 @@ export async function downloadStream(
   const parts = String(filename || '').split('/');
   if (
     !String(filename || '').toLowerCase().endsWith('.gguf') ||
+    // eslint-disable-next-line no-control-regex -- Windows filename control characters
     /[\\:<>"|?*\x00-\x1f]/.test(filename) ||
     parts.some(part => part === '' || part === '.' || part === '..' || part.endsWith('.') || part.endsWith(' ')) ||
     parts.some(part => RESERVED_WIN_NAMES.test(part)) ||
@@ -200,7 +201,7 @@ export async function downloadStream(
   const headers = { 'User-Agent': 'LlamaManage-Downloader/1.0' };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  let downloadedBytes = 0;
+  let downloadedBytes;
   try {
     downloadedBytes = fs.statSync(tempPath).size;
   } catch {

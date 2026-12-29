@@ -1,3 +1,7 @@
+/**
+ * @param {string} a
+ * @param {string} b
+ */
 export function compareVersions(a, b) {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
@@ -9,6 +13,11 @@ export function compareVersions(a, b) {
   return 0;
 }
 
+/**
+ * @template {{name: string}} Asset
+ * @param {{assets?: Asset[]}} release
+ * @returns {{mainAssets: Map<string, Asset>, cudartAssets: Map<string, Asset>}}
+ */
 export function extractWinCudaAssets(release) {
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const mainAssets = new Map();
@@ -29,6 +38,11 @@ export function extractWinCudaAssets(release) {
   return { mainAssets, cudartAssets };
 }
 
+/**
+ * @param {ReadonlyMap<string, unknown>} mainAssets
+ * @param {string} requestedCuda
+ * @param {string | null | undefined} driverCuda
+ */
 export function selectCudaVersion(mainAssets, requestedCuda, driverCuda) {
   const available = [...mainAssets.keys()].sort((a, b) => compareVersions(b, a)); // 降序
 

@@ -10,7 +10,7 @@ async function request(path, options = {}) {
 
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
-    const text = await res.text();
+    await res.text();
     if (!res.ok) {
       throw new Error(`后端接口未响应或未重启 (${res.status})`);
     }

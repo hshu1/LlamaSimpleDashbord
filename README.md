@@ -203,6 +203,8 @@ Get-ChildItem .\config\backups\*.db
 
 ### 构建便携包
 
+默认包及 CI 包未签名。持有代码签名证书时可使用 `npm run release:signed`。详见 [Windows 签名与验签](SECURITY.md#windows-签名与验签)。
+
 构建环境需要 Windows x64、.NET Framework 4.x (`csc.exe`)、Node.js 24 x64 及 Python 3（仅用标准库运行打包脚本）。在仓库根目录执行：
 
 ```bat

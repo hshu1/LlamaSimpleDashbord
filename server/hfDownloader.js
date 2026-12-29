@@ -89,6 +89,7 @@ const maxJobLogs = 200;
 
 function resolveDownloadPath(localDir, filename) {
   if (typeof localDir !== 'string' || typeof filename !== 'string' ||
+      // eslint-disable-next-line no-control-regex -- Windows filename control characters
       !filename.toLowerCase().endsWith('.gguf') || /[\\:<>"|?*\x00-\x1f]/.test(filename) ||
       filename.split('/').some(part => !part || part === '.' || part === '..' || /[. ]$/.test(part) ||
         /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) {

@@ -5,6 +5,11 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "lint": "eslint src server scripts packaging vite.config.js eslint.config.js --max-warnings=0",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "release:signed": "python -P packaging/release.py --sign",
+    "verify:signature": "python -P packaging/release.py --verify-exe",
     "test": "node --test",
     "test:coverage": "node --experimental-test-coverage --test-coverage-include=\"server/*.js\" --test-coverage-include=\"server/*.mjs\" --test-coverage-include=\"src/utils/*.js\" --test-coverage-exclude=\"**/*.test.*\" --test",
     "test:llama": "node --test scripts/verifyLlama.mjs",
@@ -32,7 +37,12 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.5",
     "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "typescript": "5.9",
     "vite": "^6.2.0"
   }
 }

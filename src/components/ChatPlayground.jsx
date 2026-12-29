@@ -1,7 +1,7 @@
 import { modelAlias } from '../utils/modelNames.js';
 import { readChatStream } from '../chatStream.js';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Send, Bot, User, Trash2, Sparkles, Zap, RefreshCw, AlertCircle, Square } from 'lucide-react';
+import { Send, Bot, User, Trash2, Sparkles, Square } from 'lucide-react';
 
 export default function ChatPlayground({ serverStatus, models = [], selectedModel = '', addToast }) {
   const isRunning = serverStatus?.status === 'RUNNING';

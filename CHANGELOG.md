@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- 新增 ESLint、6 个模块的渐进式类型检查及 `npm run check`。
+- 新增可选的 Windows 启动器签名与验签。默认包和 CI 包仍未签名。
+
 新增[测试手册](TESTING.md)、覆盖率统计、Windows CI 报告和便携包验收流程。
 
 | 提交 | 变更 |

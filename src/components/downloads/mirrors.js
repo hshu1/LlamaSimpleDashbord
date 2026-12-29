@@ -19,9 +19,17 @@ export const FIXED_MIRRORS = [
 
 export const FIXED_URLS = new Set(FIXED_MIRRORS.map(m => m.url));
 
+/** @param {string | undefined} url */
 const normalizeMirror = url => (url || '').trim().replace(/\/+$/, '');
 
 // 恢复旧任务时，未主动切换镜像就沿用原站点，不传入其他站点的临时令牌。
+/**
+ * @param {{restored?: boolean, endpoint?: string} | undefined} job
+ * @param {string} selectedMirror
+ * @param {string} savedMirror
+ * @param {string} hfToken
+ * @param {boolean} clearToken
+ */
 export function resumeOptions(job, selectedMirror, savedMirror, hfToken, clearToken) {
   const current = normalizeMirror(selectedMirror) || 'https://hf-mirror.com';
   const saved = normalizeMirror(savedMirror) || 'https://hf-mirror.com';

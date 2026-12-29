@@ -323,7 +323,7 @@ export class LlamaManager extends EventEmitter {
         res.on('data', chunk => { raw += chunk; });
         res.on('error', reject);
         res.on('end', () => {
-          let parsed = null;
+          let parsed;
           try {
             parsed = raw ? JSON.parse(raw) : {};
           } catch {
@@ -557,7 +557,7 @@ export class LlamaManager extends EventEmitter {
     this.startTime = new Date().toISOString();
     this.pendingLoadAliases.clear();
 
-    let args = [];
+    let args;
 
     try {
       if (this.mode === 'single') {

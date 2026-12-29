@@ -1,3 +1,8 @@
+/**
+ * @param {ReadableStream<BufferSource>} body
+ * @param {(progress: {content: string, reasoningChars: number}) => void} onProgress
+ * @returns {Promise<{content: string, notice: string}>}
+ */
 export async function readChatStream(body, onProgress) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
@@ -10,7 +15,7 @@ export async function readChatStream(body, onProgress) {
       const { done, value } = await reader.read();
       buffer += value || '';
       const lines = buffer.split('\n');
-      buffer = done ? '' : lines.pop();
+      buffer = done ? '' : (lines.pop() ?? '');
       for (const line of lines) {
         if (!line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
